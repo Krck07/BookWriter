@@ -1,0 +1,92 @@
+# AGENTS.md — BookWriter implementation guide
+
+This file orients any coding agent working in this repository. Read it fully, then read the four docs in the order listed in [README.md](README.md) before writing code.
+
+## Current state
+
+- The repository is **docs-only**. No application code, migrations, or scripts exist yet.
+- The design is settled; implementation starts at **Phase 0** in [docs/implementation-plan.md](docs/implementation-plan.md).
+- When you finish or materially change a work package, update the progress table in the implementation plan and the table below. Do not mark a phase complete unless its acceptance criteria and tests pass.
+
+| Phase | Status |
+| --- | --- |
+| 0 — Foundation and skeleton | Not started |
+| 1 — World building and canon | Not started |
+| 2 — Book planning and chapter loop | Not started |
+| 3 — Retrieval intelligence and branching | Not started |
+| 4 — Images and cover | Not started |
+| 5 — PDF, polish, release | Not started |
+
+## Read order
+
+1. `README.md` — scope, locked decisions, stack defaults, non-goals
+2. `AGENTS.md` (this file)
+3. `docs/architecture.md` — components, workflows, runtime, UI surfaces
+4. `docs/data-model.md` — schema and temporal/branch semantics
+5. `docs/providers-and-prompts.md` — gateway contracts, endpoints, task catalog, prompt/output contracts
+6. `docs/implementation-plan.md` — the work package you are implementing and its acceptance criteria
+
+If any code behavior must differ from these docs, update the docs in the same change and explain why.
+
+## Hard invariants (must never be violated)
+
+1. **Local-only, single-user.** The server binds to `127.0.0.1` only and requires the per-launch token/session. No accounts, cloud sync, or remote exposure. Never add a hosted mode.
+2. **Secrets stay server-side.** OpenRouter keys are encrypted at rest with Windows DPAPI and never stored in SQLite, returned by an API, logged, or sent to the browser. The browser never calls Ollama, OpenRouter, or ComfyUI directly; all provider traffic goes through the provider gateway.
+3. **AI never silently writes user-owned content.**
+   - World/canon generation produces `proposed` records or `change_sets`/`changes`, never canon rows.
+   - Accepted canon updates require explicit user acceptance; updates must show field-level diffs. Locked fields (`locked_fields_json`) are never modified by AI proposals.
+   - Chapter drafts and chat edits finish as pending `edit_proposals`. The active revision only changes when the user accepts.
+   - Staging world drafts are excluded from story generation context until committed to canon.
+4. **History is append-mostly.** Accepted manual/AI edits create new immutable `content_revisions` and link them to the chapter; old revisions are never mutated or deleted. Canon changes create new versions (`entity_versions`, relation rows, etc.) with an effective position; old versions are not rewritten. Only derived caches may be deleted/rebuilt.
+5. **Branch isolation and chronological cutoff.**
+   - A branch owns its chapters, canon records, and plan. Nothing in one branch may leak into another.
+   - Context for writing/planning chapter `n` uses canon, threads, events, summaries, and chunks **as of cutoff `n − 1`** on the active branch. Never include content from chapters `≥ n` or from sibling branches. Retrieval hits outside the cutoff/ancestry must be filtered out server-side.
+   - Forking copies only data with effective position `≤` the fork chapter. There is no merging.
+6. **Every long operation is a persisted job + run, streamed over SSE.** Do not run chapter drafts, world seeds, memory passes, embeddings, images, or exports of that size inside an HTTP request handler. Jobs must be cancellable, survive browser refresh/reconnect, and be marked `interrupted` (or resumed deterministically) on restart.
+7. **Derived data is a cache, not truth.** Summaries, chunks, embeddings, recaps, retrieval indexes, and rendered manifests are rebuildable and keyed by revision ID/content hash/model. Canon and active revisions never depend on a derived row existing.
+8. **All model calls go through the gateway with task profiles.** Resolve `task → primary provider/model → optional fallback`. Validate all structured output against the shared Zod schema; allow at most one repair retry; persist raw output and validation errors on the run.
+9. **Scope discipline.** Do not add features in the non-goals list (hosting, accounts, sharing, TTS, i18n, other providers, branch merging, cross-chapter auto-rewriting). Do not add heavy agent frameworks when a small typed service will do. English only.
+10. **Data conventions.** IDs are UUIDv7 strings generated in the app. Timestamps are INTEGER Unix epoch milliseconds UTC. JSON is stored as TEXT in `*_json` columns and validated with Zod at write boundaries. Schema changes go through generated SQL migrations in `apps/server/src/db/migrations` — never edit a shipped migration or mutate a production DB by hand.
+11. **No silent provider spend.** The only actions allowed to start model calls without an explicit per-generation button are the two toggleable automations: auto-cover after premise selection and auto memory pass after accepting an AI draft (`app_settings`, both default on when configured). Everything else starts from an explicit user action. Do not auto-retry paid image generations; cancel/retry is user-driven. Never call real paid providers in tests or CI.
+
+## Working rules
+
+- **Follow the phases.** Implement work packages in order unless a documented dependency lets you do a parallel slice. Each phase ends with its stated demo/acceptance check. Phases 0–2 produce a usable writing loop; do not start images/branching early at the cost of an unfinished core.
+- **Keep boundaries.** Pure domain logic (context budget, chunking, diffing, EPUB builder, JSON stream parsing, as-of resolution helpers) lives in `packages/core` and has no DB/HTTP imports. Zod schemas, enums, task names, SSE event types, and prompt output schemas live in `packages/shared`. DB queries live in repositories under `apps/server/src/db`. Providers are isolated behind adapter interfaces.
+- **Server-authoritative invariants.** Enforce locked fields, stale proposal conflicts, cutoff filtering, branch scoping, and schema validation on the server even if the UI already checks them. Treat all model output as untrusted input.
+- **Structured streaming.** For list/JSON tasks, stream partial items so cards render progressively; always validate the final assembled value. For prose tasks, stream token deltas. Persist batched `run_events` (not every token) and checkpoint partial output so a refresh can resume or show final state.
+- **UI completeness.** Every async action needs loading/streaming, empty, error, cancelled, and retry states. Provider errors must be actionable and normalized (see providers doc). Show the context manifest ("What the AI used") anywhere generation happens.
+- **Tests first where practical.** Pure logic needs unit tests. Every DB invariant (as-of queries, fork copy, proposal application, stale conflicts) needs integration tests against a temporary SQLite file. Every job/provider flow needs tests against mock adapters/fake servers. Use Playwright for critical flows with the mock provider.
+- **Manual smoke.** After a phase, smoke-test the built app with real Ollama locally if available; only use paid OpenRouter/image calls manually and sparingly. Record what was verified in the phase progress notes.
+- **Documentation.** Update `docs/` whenever behavior, schema, tasks, or API shapes change. Keep the implementation plan checkboxes current.
+
+## Definition of done (any work package)
+
+- [ ] Behavior matches the docs (or docs updated and justified).
+- [ ] Migrations in place and tested from a fresh DB and from the previous schema.
+- [ ] Zod validation at API and model-output boundaries; typed errors returned to UI.
+- [ ] Streaming/job behavior implemented where applicable (progress, cancel, reconnect, failure).
+- [ ] Tests: unit for pure logic; integration for DB/jobs/providers with mocks; E2E assertion added/updated for user-visible flow.
+- [ ] No secret leakage, no direct browser→provider calls, no paid calls in tests.
+- [ ] UI handles loading, streaming, empty, error, cancelled states.
+- [ ] `bun test`, typecheck, lint, and build pass; phase acceptance check run.
+- [ ] Implementation plan progress/notes updated.
+
+## Intended scripts (set up in Phase 0)
+
+Commands are not available yet. Phase 0 must provide and then keep these working:
+
+- `bun install`
+- `bun run dev` — server (watch) + Vite dev server with proxy to the local API
+- `bun run build` — build web assets + bundle server into a Windows exe
+- `bun run start` — run the built exe/launcher
+- `bun run typecheck`, `bun run lint`, `bun run test`, `bun run test:e2e`
+- `bun run db:generate` / `bun run db:migrate` (or equivalent Drizzle scripts)
+
+Once Phase 0 exists, replace this section with the real, verified commands.
+
+## Where to start
+
+1. Read the docs listed above.
+2. Open [docs/implementation-plan.md](docs/implementation-plan.md), Phase 0.
+3. Create the workspace layout and foundational packages; complete Phase 0 acceptance before moving to Phase 1.
