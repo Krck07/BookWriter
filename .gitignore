@@ -1,0 +1,10 @@
+node_modules/
+dist/
+apps/web/dist/
+.test-data/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+Thumbs.db
+apps/server/src/db/migrations/meta/

@@ -28,7 +28,7 @@ launcher → load config → resolve library folder → open SQLite + migrate �
 - **No Electron/Tauri, no separate worker process, no Docker, no Redis.** Background work is persisted in the `jobs` table and executed by in-process async loops ("lanes").
 - **Server:** Hono app bound only to `127.0.0.1` on an ephemeral port. Serves API under `/api/*`, SSE under `/api/runs/:id/events`, and static web assets for everything else (SPA fallback).
 - **Dev mode:** Vite dev server proxies `/api` to the local server. Production: web build is embedded in the exe and served by the server.
-- **Resources:** fonts, ComfyUI workflow templates, prompt templates, and the Typst sidecar are embedded or bundled with the exe. Native/external resources are extracted once to `%LOCALAPPDATA%\BookWriter\runtime\<app-version>\`; the seeded library uses `%USERPROFILE%\Documents\BookWriter` by default.
+- **Resources:** the production build embeds the compiled web UI (`apps/server/src/generated/webAssets.ts`), SQL migrations, prompt templates and SDXL ComfyUI workflow templates into the server bundle; no external sidecar or runtime resource extraction is required. (Deviation from the original plan: cover composition and PDF export are implemented in-process in TypeScript instead of Typst — see §5.8/§5.9.) The seeded library uses `%USERPROFILE%\Documents\BookWriter` by default.
 
 ### 2.2 Launch security
 
@@ -74,26 +74,27 @@ apps/
     providers/            gateway + adapters (see providers doc)
     jobs/                 queue, lane runner, handlers, event bus, SSE hub
     prompts/              versioned prompt template modules + builders per task
-    db/                   Drizzle schema, migrations/, repositories/
+    db/                   SQL migrations (migrations/*.sql), bun:sqlite wrapper, query helpers
     security/             launch token/session, origin checks, DPAPI secrets, path guards
-    runtime/              bundled resource extraction (fonts, typst, workflows), browser open
+    runtime/              paths/config/lock, library layout, browser open
+    generated/            build-generated webAssets.ts (embedded production UI)
   web/src/
-    app/                  router/layout/shell, library picker/onboarding
-    screens/              Library, World, Book, Write, ReviewInbox, Images, Settings, Export
-    components/           editor (BlockNote wrapper), streaming cards, diff cards, context inspector,
-                          cover overlay editor, provider status, job/progress UI
-    lib/                  API client, SSE subscription hook with reconnect, query hooks, formatting
-    stores/               small UI state (active branch, panels)
+    app/                  App shell, top bar, left nav, light hash router
+    screens/              Library, Onboarding, World, Book, Write (+ write/ PlanningFlow, ChatTab,
+                          ContextTab, ReviewTab), Review, Images, Settings
+    components/           BlockNote-compatible Editor, ChangeSetCard, SceneDialog, common UI
+    lib/                  API client, SSE/run streaming hook with reconnect, app context, formatting
 packages/
   shared/src/             Zod schemas, enums, task IDs, SSE event types, prompt output schemas, constants
   core/src/               pure domain logic: context token budgeting/selection, chunking, diffing,
-                          block/document transforms, JSON streaming parser, EPUB builder, as-of helpers
-assets/
-  fonts/                  OFL fonts + license files
-  typst/                  templates for PDF chapters + cover composition
-  workflows/              ComfyUI workflow JSON templates + node-binding manifests
+                          block/document transforms, JSON streaming parser, EPUB builder, PDF builder,
+                          SVG cover compositor, PNG helpers, image prompt builder, as-of helpers
+scripts/                  dev/build/start/typecheck/lint/db-generate/e2e-server
+e2e/                      Playwright specs (mock providers)
 docs/
 ```
+
+The Layout above reflects the SQL-first implementation (hand-authored append-only SQL migrations rather than a Drizzle schema file). Library overrides for ComfyUI workflows live under `<library>/assets/workflows/<cover|scene>/` (`v1.json` + `bindings.json`); defaults are bundled in `apps/server/src/providers/workflows.ts`.
 
 Rules:
 - `packages/core` and `packages/shared` never import DB/HTTP/Bun-server code.
@@ -108,7 +109,7 @@ Rules:
 
 - Creating a book creates the book row, an empty `world_profiles` draft (`canon_status='proposed'`), and the **main branch** (`is_main=1`). One world per book: all world/canon/story rows carry `book_id` and, where branch-scoped, `branch_id`.
 - A world can be built from scratch or seeded by AI. Staging records live in the same tables as canon but as `proposed` versions/status and are ignored by all canon/context queries. "Commit to canon" promotes them at base position `0`.
-- **Positions:** chapter `order_index` starts at 1 per branch. Canon temporal effective positions use the same integers; base world is `0`; manual world edits at a branch's current head get `effective_pos = max(order_index) + 1` (visible in current World view and to new chapters, not retroactive to earlier chapters). Context for writing chapter `n` uses cutoff `n − 1`. See [data-model.md](data-model.md) §3 for resolution order.
+- **Positions:** chapter `order_index` starts at 1 per branch. Canon temporal effective positions use the same integers; base world is `0`. Manual World-tab edits / accepted world-canon patches made "now" get `head + 1` once chapters exist (visible in current World view and to future chapters, not retroactive to earlier chapters); when a branch has no chapters yet (`head = 0`), "now" edits use `effective_pos = 0` so chapter 1 sees the pre-writing canon edits. Context for writing chapter `n` uses cutoff `n − 1`. See [data-model.md](data-model.md) §3 for resolution order.
 - **Branches** are isolated save slots. Every branch has its own chapters (1..k copied on fork), world/canon rows, plan, and chat. Forking from chapter `k` on branch A copies A's chapters `1..k` and canon/plan as of position `k` into a new branch B. Content revisions and derived caches keyed by revision are shared read-only. No merges. Pending proposals/chat threads from A are not copied to B.
 
 ### 4.2 Story objects
@@ -137,7 +138,7 @@ Rules:
 ### 4.4 Derived data
 
 - `revision_memories` (one per revision, immutable): chapter summary, scene breakdown, extracted notes. If a chapter's active revision has no memory row or the latest memory pass is pending/rejected, UI shows "memory not up to date". Old rows stay keyed by revision and are reused if a revision is restored.
-- `revision_chunks`: deterministic scene/paragraph-group chunks with block ID lists and token counts. `embeddings`: vectors for entity versions, relations, threads, revision chunks, timeline events, world profile. Keyed by `(owner_kind, owner_id, model)` with `branch_id` when owner is branch-scoped; cacheable by `(model, content_hash)`.
+- `revision_chunks`: deterministic scene/paragraph-group chunks with block ID lists and token counts. `embeddings`: vectors for entity versions, relations, threads, revision chunks, timeline events, world profile. Keyed by `(owner_kind, owner_id, model)` with `branch_id` when owner is branch-scoped; cacheable by `(provider, model, content_hash)` where `content_hash` includes the provider and model names.
 - `mention_links`: entity mentions in a revision/chapter with confidence and status (`auto`, `pending`, `confirmed`, `rejected`). High-confidence links auto-attach; mid-band go to the Review Inbox; low ignored. Tied to `branch_id`, `chapter_id`, `revision_id`.
 - `recaps`: cached arc recaps for long histories (`branch_id`, `upto_order_index`), generated on demand from chapter summaries when summary budget is exceeded.
 - FTS5 virtual tables mirror searchable text: `fts_entities` (current canon entity names/aliases/summary/description as-of independent index; retrieval joins/filters against as-of versions), `fts_chunks` (revision chunks). FTS sync is app-level in the same transaction as source writes or via triggers if chosen; rebuild command exists.
@@ -239,18 +240,18 @@ Chapter-level locks/settings: none beyond edit protection; existing chapters can
   1. Trigger: book premise selected/edited to non-empty for the first time after an image provider exists and `auto_cover_enabled` is true; also "Generate cover" button available. If no provider configured, cover card prompts setup; auto trigger can run once when provider becomes configured (user action in Settings or book).
   2. `image_brief` task builds a textless cover brief from book metadata/world/premise/style/art style; user can inspect/edit prompt before regenerate but auto job uses generated brief; aspect_ratio `2:3`, resolution provider-appropriate (≈1600×2400 target; adapter maps to capability).
   3. `ImageProvider.submit` (OpenRouter/ComfyUI) → progress events → completed image downloaded to assets, `images(kind='cover_art')` row. Negative prompt forbids lettering/text/watermark/logo/signature; prompt requests composition with negative space.
-  4. On completion, create/update `cover_compositions` (initial preset derived from genre/tone, title from book, subtitle empty, author from book). Server renders `cover_final` PNG via Typst compositor (art placed full-bleed + typography layers from `layout_json`, bundled fonts). `cover_compositions.is_active=1` for current; rendered file stored as `images(kind='cover_final')`.
+  4. On completion, create/update `cover_compositions` (initial preset derived from genre/tone, title from book, subtitle empty, author from book). Server renders `cover_final` in-process as a deterministic, self-contained SVG (`renderCoverSvg` in `packages/core/src/cover.ts`: art embedded as a data URL, typography layers from `layout_json`, CSS font stacks with serif/sans fallbacks, 1600×2400). The row is stored as `images(kind='cover_final')` with `mime='image/svg+xml'`, provider label `typst` and model `cover-svg-v1` for schema/history continuity. `cover_compositions.is_active=1` for current.
   5. Overlay editor (book page): live preview (client-rendered approximating or server-rendered debounce), fields title/subtitle/author, preset/font, color, size, position/anchor, alignment, optional shadow/scrim/backdrop. Save → re-render only `cover_final` (no image re-generation). Art image and layout config retained. Changing book title does not auto-change cover; editor offers "sync from book metadata".
   6. Regenerate art = new image job; confirm if paid provider and estimated cost shown. Old art/compositions retained for history; active selected explicitly.
 - **Scene insert flow:** editor button at block/selection opens a dialog prefilled by the deterministic prompt builder (scene excerpt, present characters' appearance, location, art style, textless/negative constraints); an optional "Refine with AI" button calls `image_brief` when that task profile is configured. User edits prompt, chooses provider (default scene profile), aspect ratio `3:2` (default) or `16:9`, resolution, optional reference image from existing entity/scene images (if provider supports references per discovery catalog). Submit → `images(kind='scene_insert', chapter_id, anchor_json={blockId})` pending+running; progress in popover/gallery; completion displays inline below anchor and in gallery. User can archive/remove, regenerate (new image, choose active), view history. Inserts anchored to block IDs survive edits as long as the block exists; if the block is removed, the image moves to the chapter gallery as "unattached". Export optionally includes anchored inserts.
 - **Consistency helpers (Phase 5 optional):** entity reference image can be generated from appearance fields; passed via OpenRouter `input_references` or ComfyUI reference workflow where supported. Style string (`books.art_style`) always included in prompts.
 - **Cost/status UX:** model selector shows discovered capabilities and estimated price for OpenRouter images (from endpoint pricing); auto-cover respects toggle and shows cost on confirm if changed; failures show actionable provider errors. No auto-retry for paid images.
-- **Cover compositor:** Typst template takes background image + JSON-ish variables (title, subtitle, author, font files, colors, positions) and exports PNG. Fonts bundled (OFL) with license files: e.g., Cinzel (display), Libre Baskerville / Lora (serif), Inter (sans). Final cover is a flat PNG used for EPUB cover, PDF page, library cards.
+- **Cover compositor (implemented deviation):** `renderCoverSvg` takes the cover art + `layout_json` (title, subtitle, author, font keys, colors, fractions, alignment, line height, shadow/scrim) and produces a self-contained SVG; the same deterministic renderer feeds the in-browser live preview and the stored `cover_final` asset. Font keys map to CSS font-family stacks (`Cinzel`/`Lora`/`Inter`/`Libre Baskerville` with Georgia/Arial fallbacks) rather than bundled font files — appearance depends on fonts installed on the viewing machine. The final SVG is used directly by the UI and EPUB cover; PDF export composes the cover page from the cover art raster plus PDF text layers (independent of SVG font availability).
 
 ### 5.9 Export
 
 - **EPUB 3 (Phase 2 basic, complete in Phase 4):** built in `packages/core` as a zip: `mimetype` (stored uncompressed first), `META-INF/container.xml`, OPF package (metadata title, author, language `en`, identifier UUID, modified date), nav.xhtml (TOC per chapter, optional scene inserts not in TOC), chapter XHTML files rendered from active chapter revision blocks (headings/paragraphs/emphasis/lists/dividers, sanitized; no raw HTML injection), cover.xhtml + cover image (active rendered cover if exists; otherwise simple text cover page? EPUB requires image for cover; if no cover, omit cover image and keep title page), optional scene insert images embedded under `images/` at their block anchors; stylesheet (print-like serif, chapter title pages, scene breaks). Export runs as job for long books; file written to `exports/<book>/` and recorded in app log/run result. Include only active branch, chapters ordered, active revisions; planned chapters with no content are skipped with a warning in export dialog.
-- **PDF (Phase 5):** bundled Typst sidecar + template; inputs: generated Typst source or data JSON for book metadata, chapters (plain text/rich runs converted), cover art, optional insert images, fonts. Output standard trade-ish page size (default 6×9 in, selectable 5.5×8.5 or A5), serif body, chapter title pages, running headers/footers, cover page. Runs as job; exports folder same as EPUB.
+- **PDF (Phase 5, implemented deviation):** `buildPdf` in `packages/core/src/pdf.ts` writes PDF 1.4 directly (no Typst sidecar). Inputs: book metadata, chapters (plain text + bold/italic/list/header runs converted from the block doc), optional cover page composed from cover art raster + PDF text layers using `layout_json`, optional raster scene images (PNG/JPEG; SVG scene images skipped with a warning) placed after their anchor paragraphs. Uses built-in PDF Type 1 fonts (Times/Helvetica/Courier) and page sizes `6x9` (432×648pt, default), `5.5x8.5`, `a5`; includes chapter title pages, running headers/footers, scene breaks. Runs as job; exports folder same as EPUB. Characters outside WinAnsi are encoded as `?` in the built-in fonts.
 - **Export dialog:** branch, chapters (all with content / selected range), include scene inserts toggle, include cover toggle, format(s), output page size (PDF), progress, success with "Open folder"/"Open file". Export reads DB transaction snapshot/consistent read; does not modify story data.
 
 ## 6. UI surfaces and navigation
@@ -266,7 +267,7 @@ Shell: top bar with book/branch switcher, global Review Inbox badge, active jobs
 4. **Write tab (chapter):**
    - Header: chapter title, status, word count, branch selector, save state, "Update memory", "Mark final".
    - Left/plan sidebar: premise (edit/regenerate), beat list editor (add/remove/reorder/regenerate), open threads/characters in scene quick links, memory summary status.
-   - Center: BlockNote editor for active revision or empty state with "Generate chapter draft" / "Write manually"; streaming draft overlay/panel with stop/keep/discard/use-as-draft; pending edit proposal cards with diff view; insert-image + selection toolbar.
+   - Center: custom BlockNote-compatible block editor (`apps/web/src/components/Editor.tsx`) for active revision or empty state with "Generate chapter draft" / "Write manually"; streaming draft overlay/panel with stop/keep/discard/use-as-draft; pending edit proposal cards with diff view; insert-image + selection toolbar.
    - Right: AI side panel tabs: **Chat** (selection-scoped instructions, proposal history), **Context** (last run manifest, pins/exclusions), **Review** (pending change sets for this chapter, mention suggestions, stale memory refresh).
    - Revision history dropdown: list links (time/kind/source), preview read-only, restore (creates new revision).
    - Initial chapter creation flow when no planned chapter exists: idea cards (streaming) → choose/edit/custom → beats stage (streaming) → draft.
