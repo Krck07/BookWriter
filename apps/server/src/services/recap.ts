@@ -28,14 +28,14 @@ export class RecapService {
     summaries: Array<{ orderIndex: number; revisionId: string; title: string; text: string }>;
     signal?: AbortSignal;
   }): Promise<{ text: string | null; cached: boolean; usage?: Usage; note?: string }> {
-    if (!opts.summaries.length) return { text: null, cached: false, note: 'No summaries available for recap.' };
-    const inputsHash = recapInputsHash(opts.summaries);
+    // Canonical order: callers pass summaries newest-first or oldest-first; hash and render identically.
+    const ordered = [...opts.summaries].sort((a, b) => a.orderIndex - b.orderIndex);
+    const inputsHash = recapInputsHash(ordered);
     const cached = this.getCached(opts.branchId, opts.cutoff, inputsHash);
     if (cached) return { text: cached.content, cached: true };
     const profile = this.ctx.gateway.getProfile('arc_recap');
     if (!profile) return { text: null, cached: false, note: 'arc_recap profile is not configured; older summaries were omitted.' };
     try {
-      const ordered = [...opts.summaries].sort((a, b) => a.orderIndex - b.orderIndex);
       const summaryText = ordered.map((s) => `Chapter ${s.orderIndex}${s.title ? ` (${s.title})` : ''}: ${s.text}`).join('\n\n');
       const prev = this.ctx.db.get<any>(
         "SELECT content FROM recaps WHERE branch_id = ? AND kind = 'arc' AND upto_order_index < ? ORDER BY upto_order_index DESC LIMIT 1",
@@ -88,11 +88,14 @@ export class RecapService {
       const mem = db.get<any>('SELECT * FROM revision_memories WHERE revision_id = ?', [ch.active_revision_id]);
       if (mem) summaries.push({ orderIndex: ch.order_index, revisionId: ch.active_revision_id, title: ch.title, text: mem.summary });
     }
+    if (!summaries.length) {
+      throw new AppError('validation_failed', `No chapter summaries are available to recap up to chapter ${upto}. Accept a draft (or refresh chapter memory) first.`);
+    }
     jc.phase('preparing_context', 'Collecting summaries…');
     const profile = this.ctx.gateway.getProfile('arc_recap');
     if (profile) jc.updateRun({ model: profile.model, provider: profile.provider });
     const res = await this.ensureRecap({ bookId, branchId, cutoff: upto, summaries, signal: jc.signal });
-    if (!res.text) throw new AppError('not_configured', res.note ?? 'Could not generate recap');
+    if (!res.text) throw new AppError(!profile ? 'not_configured' : 'provider_error', res.note ?? 'Could not generate recap');
     jc.checkpoint(res.text);
     return { result: { uptoOrderIndex: upto, cached: res.cached }, outputText: res.text, usage: res.usage ?? {} };
   }

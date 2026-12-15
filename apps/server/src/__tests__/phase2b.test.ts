@@ -121,9 +121,11 @@ describe('Phase 2B — memory pass, canon extraction, review, mentions, EPUB', (
       const rejMention = await env.api('POST', `/api/mentions/${pending2}/reject`);
       expect(rejMention.body.mention.status).toBe('rejected');
       // Manual mention creation
-      const manual = await env.api('POST', `${base}/chapters/${chapter.id}/mentions`, { blockId: 'blk-1', startOffset: 51, endOffset: 61, mentionText: 'Sealed Key', entityId: keyEnt.id });
+      const manual = await env.api('POST', `${base}/chapters/${chapter.id}/mentions`, { blockId: 'blk-1', startOffset: 47, endOffset: 57, mentionText: 'Sealed Key', entityId: keyEnt.id });
       expect(manual.status).toBe(201);
       expect(manual.body.mention).toMatchObject({ method: 'user', status: 'confirmed', entityId: keyEnt.id });
+      // Span must actually match the selected text.
+      expect((await env.api('POST', `${base}/chapters/${chapter.id}/mentions`, { blockId: 'blk-1', startOffset: 47, endOffset: 57, mentionText: 'Wrong', entityId: keyEnt.id })).status).toBe(400);
       expect((await env.api('POST', `${base}/chapters/${chapter.id}/mentions`, { blockId: 'blk-1', startOffset: 500, endOffset: 510, mentionText: 'x', entityId: keyEnt.id })).status).toBe(400);
       // Dependency rule: rejecting the entity add makes accepting the dependent relation fail
       const entityAdd = cs.changes.find((c: any) => c.targetKind === 'entity' && c.op === 'add');

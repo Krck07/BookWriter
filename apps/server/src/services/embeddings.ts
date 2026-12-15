@@ -10,6 +10,14 @@ function truncate(s: string, max = 6000): string {
   return s.length > max ? s.slice(0, max) : s;
 }
 
+/**
+ * Cache key for an embedding vector. Scoped by provider *and* model because the same model name
+ * can exist on multiple providers (e.g. Ollama and OpenRouter) with different vector spaces.
+ */
+export function embeddingContentHash(provider: ProviderId, model: string, text: string): string {
+  return sha256Hex(`${provider}\n${model}\n${text}`);
+}
+
 export function entityEmbeddingText(v: { type: string; name: string; aliases: string[]; summary: string; details: Record<string, string> }): string {
   const lines = [`${v.type}: ${v.name}`, `Aliases: ${(v.aliases ?? []).join(', ')}`, `Summary: ${v.summary ?? ''}`];
   for (const [k, val] of Object.entries(v.details ?? {})) {
@@ -226,7 +234,7 @@ export class EmbeddingService {
     let skipped = 0;
     const pending: Array<{ owner: OwnerText; hash: string }> = [];
     for (const owner of owners) {
-      const hash = sha256Hex(owner.text);
+      const hash = embeddingContentHash(settings.provider, model, owner.text);
       const cached = this.cacheLookup(model, hash, pinnedDim || undefined);
       if (cached) {
         if (cached.dim !== pinnedDim && pinnedDim === 0) pinnedDim = cached.dim;
@@ -297,7 +305,8 @@ export class EmbeddingService {
         const chunks = ensureRevisionChunks(db, ch.active_revision_id);
         chunkTotal += chunks.length;
         for (const c of chunks) {
-          const found = db.get<any>("SELECT 1 AS x FROM embeddings WHERE owner_kind = 'revision_chunk' AND owner_id = ? AND model = ?", [c.id, settings.model]);
+          const hash = embeddingContentHash(settings.provider, settings.model, c.text);
+          const found = db.get<any>("SELECT 1 AS x FROM embeddings WHERE owner_kind = 'revision_chunk' AND owner_id = ? AND model = ? AND content_hash = ?", [c.id, settings.model, hash]);
           if (found) chunkEmbedded++;
         }
       }
@@ -305,7 +314,7 @@ export class EmbeddingService {
     const owners = this.collectOwners(bookId, branchId ?? null);
     let ownerEmbedded = 0;
     for (const o of owners) {
-      const hash = sha256Hex(o.text);
+      const hash = embeddingContentHash(settings.provider, settings.model, o.text);
       const found = db.get<any>(
         "SELECT 1 AS x FROM embeddings WHERE owner_kind = ? AND owner_id = ? AND model = ? AND COALESCE(branch_id, '') = ? AND content_hash = ?",
         [o.ownerKind, o.ownerId, settings.model, o.branchId ?? '', hash],

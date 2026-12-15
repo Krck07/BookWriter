@@ -16,6 +16,7 @@ export function Library() {
   const backups = useQuery({ queryKey: ['backups'], queryFn: () => api('GET', '/api/maintenance/backups') });
 
   const createBook = async () => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -138,7 +139,7 @@ export function Library() {
         >
           {error ? <div style={{ marginBottom: 10 }}><ErrorBox error={error} /></div> : null}
           <Field label="Title" hint="You can change everything later.">
-            <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Untitled Book" onKeyDown={(e) => e.key === 'Enter' && void createBook()} />
+            <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Untitled Book" onKeyDown={(e) => { if (e.key === 'Enter' && !busy) void createBook(); }} />
           </Field>
           <Field label="Author name" hint="Used on the cover and in exports.">
             <input className="input" value={author} onChange={(e) => setAuthor(e.target.value)} placeholder="Optional" />
@@ -149,7 +150,7 @@ export function Library() {
       {deleteTarget && (
         <ConfirmDialog
           title={`Delete "${deleteTarget.title}"?`}
-          message="This permanently deletes the book, its branches, canon, chapters, revisions, images metadata and pending proposals. Export files remain on disk. This cannot be undone."
+          message="This permanently deletes the book, its branches, canon, chapters, revisions, image metadata and pending proposals, and removes its image and export files from disk. This cannot be undone."
           confirmLabel="Delete book"
           danger
           busy={busy}

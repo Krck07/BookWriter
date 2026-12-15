@@ -19,7 +19,9 @@ const HARD_MAX_TOKENS = 600;
 const MAX_BLOCKS = 8;
 
 function splitLongText(text: string, maxTokens = 450): string[] {
-  const sentences = text.match(/[^.!?\n]+[.!?]*\s*|\s+/g) ?? [text];
+  // The trailing `[.!?]+` alternative keeps punctuation runs that start a segment (or follow
+  // whitespace) from being skipped by the regex engine, which would silently drop them.
+  const sentences = text.match(/[^.!?\n]+[.!?]*\s*|\s+|[.!?]+/g) ?? [text];
   const parts: string[] = [];
   let cur = '';
   for (const s of sentences) {

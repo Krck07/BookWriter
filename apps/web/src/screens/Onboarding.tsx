@@ -73,13 +73,19 @@ export function Onboarding() {
   }, []);
 
   useEffect(() => {
-    if (urls.ollamaBaseUrl && urls.ollamaBaseUrl !== info.providerUrls?.ollamaBaseUrl) {
-      const t = setTimeout(() => {
-        api('PUT', '/api/settings/provider-urls', urls).catch(() => {});
-      }, 600);
-      return () => clearTimeout(t);
+    const cur = info.providerUrls ?? {};
+    const patch: Record<string, string> = {};
+    for (const k of ['ollamaBaseUrl', 'comfyuiBaseUrl', 'openrouterBaseUrl'] as const) {
+      if (urls[k] && urls[k] !== cur[k]) patch[k] = urls[k];
     }
-  }, [urls]);
+    if (!Object.keys(patch).length) return;
+    const t = setTimeout(() => {
+      api('PUT', '/api/settings/provider-urls', patch)
+        .then((res) => setInfo({ ...info, providerUrls: res.providerUrls }))
+        .catch((e) => setError(e));
+    }, 600);
+    return () => clearTimeout(t);
+  }, [urls, info.providerUrls]);
 
   const saveLibrary = async () => {
     setError(null);
@@ -255,8 +261,15 @@ export function Onboarding() {
       await refreshBooks();
       await qc.invalidateQueries();
       toast(skip ? 'You can configure providers anytime in Settings' : 'Setup complete — welcome to BookWriter', 'ok');
-      if (books.length > 0) openTab(books[0].id, 'book');
-      else navigate('/library');
+      // The shared books query is disabled until onboarding is marked complete, so fetch directly.
+      try {
+        const list = await api('GET', '/api/books');
+        const first = list.books?.[0];
+        if (first?.id) openTab(first.id, 'book');
+        else navigate('/library');
+      } catch {
+        navigate('/library');
+      }
     } catch (e) {
       setError(e);
     } finally {

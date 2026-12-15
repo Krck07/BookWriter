@@ -70,7 +70,7 @@ export function Images({ bookId, branchId }: { bookId: string; branchId: string 
   const [chapterFilter, setChapterFilter] = useState('');
   const [detail, setDetail] = useState<any | null>(null);
 
-  const imagesQuery = useQuery({ queryKey: ['images', bookId, 'all'], queryFn: () => api('GET', `/api/books/${bookId}/images?includeArchived=1`), refetchInterval: (q: any) => ((q.state.data?.images ?? []).some((i: any) => ['queued', 'running'].includes(i.status)) ? 1500 : 10000) as any });
+  const imagesQuery = useQuery({ queryKey: ['images', bookId, 'all'], queryFn: () => api('GET', `/api/books/${bookId}/images?includeArchived=1`), refetchInterval: (q: any) => ((q.state.data?.images ?? []).some((i: any) => ['queued', 'running'].includes(i.status)) ? 1500 : false) as any });
   const coverQuery = useQuery({ queryKey: ['cover', bookId], queryFn: () => api('GET', `/api/books/${bookId}/cover`) });
   const chaptersQuery = useQuery({ queryKey: ['chapters', bookId, branchId], queryFn: () => api('GET', `/api/books/${bookId}/branches/${branchId}/chapters`) });
   const chapters: any[] = chaptersQuery.data?.chapters ?? [];
@@ -105,7 +105,7 @@ export function Images({ bookId, branchId }: { bookId: string; branchId: string 
   let sceneImages = images.filter((i: any) => i.kind === 'scene_insert');
   if (chapterFilter) sceneImages = sceneImages.filter((i: any) => i.chapterId === chapterFilter);
   if (statusFilter) sceneImages = sceneImages.filter((i: any) => i.status === statusFilter);
-  const activeFiltered = tab === 'archived' ? sceneImages.filter((i: any) => i.archivedAt) : sceneImages;
+  const activeFiltered = tab === 'archived' ? sceneImages.filter((i: any) => i.archivedAt) : sceneImages.filter((i: any) => !i.archivedAt);
   const coverArt = images.filter((i: any) => i.kind === 'cover_art');
   const coverFinal = images.filter((i: any) => i.kind === 'cover_final');
 
@@ -191,7 +191,7 @@ export function Images({ bookId, branchId }: { bookId: string; branchId: string 
 
       <Tabs
         tabs={[
-          { id: 'all', label: `Scene inserts (${sceneImages.length})` },
+          { id: 'all', label: `Scene inserts (${sceneImages.filter((i: any) => !i.archivedAt).length})` },
           { id: 'archived', label: `Archived (${sceneImages.filter((i: any) => i.archivedAt).length})` },
         ]}
         value={tab}

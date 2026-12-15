@@ -14,7 +14,7 @@ export function ReviewTab({ bookId, branchId, chapterId }: { bookId: string; bra
   const [error, setError] = useState<unknown>(null);
   const [showHistory, setShowHistory] = useState(false);
 
-  const changeSetsQuery = useQuery({ queryKey: ['changesets', bookId, branchId], queryFn: () => api('GET', `${base}/change-sets?status=all`) });
+  const changeSetsQuery = useQuery({ queryKey: ['changesets', bookId, branchId], queryFn: () => api('GET', `${base}/change-sets?status=all&includeChanges=1`) });
   const memoryQuery = useQuery({ queryKey: ['memory', chapterId], queryFn: () => api('GET', `${base}/chapters/${chapterId}/memory`) });
   const mentionsQuery = useQuery({ queryKey: ['mentions', chapterId], queryFn: () => api('GET', `${base}/chapters/${chapterId}/mentions?revision=active`) });
   const worldQuery = useQuery({ queryKey: ['world', bookId, branchId], queryFn: () => api('GET', `${base}/world`) });

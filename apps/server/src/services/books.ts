@@ -1,3 +1,5 @@
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   AppError,
   StyleGuideSchema,
@@ -260,6 +262,18 @@ export class BooksService {
     const row = db.get<any>('SELECT id FROM books WHERE id = ?', [bookId]);
     if (!row) throw new AppError('not_found', 'Book not found');
     db.run('DELETE FROM books WHERE id = ?', [bookId]);
+    // Remove book-owned files (image assets and exports) so they do not linger on disk.
+    for (const dir of [
+      join(this.ctx.library.imagesDir, bookId),
+      join(this.ctx.library.coversDir, bookId),
+      join(this.ctx.library.exportsDir, bookId),
+    ]) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        /* best-effort cleanup */
+      }
+    }
     return { deleted: true };
   }
 

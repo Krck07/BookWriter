@@ -37,8 +37,9 @@ export interface BudgetAllocation {
 
 /**
  * Deterministic priority fill. Mandatory slots are always fully included. Non-mandatory slots
- * are filled in descending priority order; items within a slot are kept in ranked order while
- * they fit (subject to optional slot cap), remaining items are recorded as dropped.
+ * are filled in descending priority order; within a slot every item that fits the remaining cap is
+ * included on a best-effort basis (a smaller lower-ranked item may still fit after a larger one is
+ * dropped), and the rest are recorded as dropped.
  */
 export function allocateBudget(slots: BudgetSlotInput[], usableTokens: number): BudgetAllocation {
   const ordered = [...slots]

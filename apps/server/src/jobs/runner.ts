@@ -693,11 +693,19 @@ export class JobService {
       this.shuttingDown = true;
       for (const info of pending) info.abort.abort();
       const timeoutMs = opts.timeoutMs ?? 3000;
+      let timedOut = false;
       await Promise.race([
         Promise.allSettled(pending.map((p) => p.promise)),
-        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            timedOut = true;
+            resolve();
+          }, timeoutMs),
+        ),
       ]);
-      this.shuttingDown = false;
+      // If handlers are still running after the timeout, keep treating them as shutdown-interrupted
+      // so a late abort marks the job 'interrupted' rather than 'cancelled'.
+      if (!timedOut) this.shuttingDown = false;
     }
   }
 }

@@ -2,6 +2,8 @@ import React, { useEffect } from 'react';
 import { docToXhtml, markdownToDoc } from '@bookwriter/core';
 import { errorHint, errorMessage } from '../lib/api';
 
+const modalStack: symbol[] = [];
+
 export function Modal({
   title,
   onClose,
@@ -16,11 +18,18 @@ export function Modal({
   size?: 'lg' | 'xl';
 }) {
   useEffect(() => {
+    const token = Symbol('modal');
+    modalStack.push(token);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      // Only the topmost stacked modal handles Escape.
+      if (e.key === 'Escape' && modalStack[modalStack.length - 1] === token) onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      const i = modalStack.lastIndexOf(token);
+      if (i >= 0) modalStack.splice(i, 1);
+    };
   }, [onClose]);
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>

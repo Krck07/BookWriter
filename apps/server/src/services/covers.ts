@@ -89,7 +89,6 @@ export class CoverService {
     if (active) state = inFlight ? 'generating' : 'ready';
     else if (inFlight) state = 'generating';
     else if (!configured) state = 'not_configured';
-    else if (lastFailed && (!book.premise || !String(book.premise).trim())) state = 'failed';
     else if (lastFailed) state = 'failed';
     return {
       active,
@@ -120,14 +119,16 @@ export class CoverService {
     const enabled = this.ctx.services.settings.getSetting<boolean>('auto_cover_enabled', true) !== false;
     if (!enabled) return null;
     if (!this.coverProviderConfigured()) return null;
-    const existingComp = db.get<any>('SELECT id FROM cover_compositions WHERE book_id = ? LIMIT 1', [bookId]);
-    if (existingComp) return null;
-    const existingArt = db.get<any>("SELECT id FROM images WHERE book_id = ? AND kind IN ('cover_art','cover_final') LIMIT 1", [bookId]);
-    if (existingArt) return null;
-    const inFlight = db.get<any>("SELECT id FROM jobs WHERE kind = 'image_cover' AND status IN ('queued','running') AND json_extract(payload_json, '$.bookId') = ? LIMIT 1", [bookId]);
-    if (inFlight) return null;
     try {
-      return this.startCoverJob(bookId, { source: 'auto' });
+      return db.tx(() => {
+        const existingComp = db.get<any>('SELECT id FROM cover_compositions WHERE book_id = ? LIMIT 1', [bookId]);
+        if (existingComp) return null;
+        const existingArt = db.get<any>("SELECT id FROM images WHERE book_id = ? AND kind IN ('cover_art','cover_final') LIMIT 1", [bookId]);
+        if (existingArt) return null;
+        const inFlight = db.get<any>("SELECT id FROM jobs WHERE kind = 'image_cover' AND status IN ('queued','running') AND json_extract(payload_json, '$.bookId') = ? LIMIT 1", [bookId]);
+        if (inFlight) return null;
+        return this.startCoverJob(bookId, { source: 'auto' });
+      });
     } catch {
       return null;
     }
@@ -145,23 +146,25 @@ export class CoverService {
       throw new AppError('validation_failed', 'Set a book premise before generating a cover.');
     }
     const chain = this.ctx.services.images.resolveChain('cover');
-    const inFlight = db.get<any>("SELECT id FROM jobs WHERE kind = 'image_cover' AND status IN ('queued','running') AND json_extract(payload_json, '$.bookId') = ? LIMIT 1", [bookId]);
-    if (inFlight) throw new AppError('conflict_stale', 'A cover is already being generated for this book.');
     const primary = chain[0];
     const lane = primary.provider === 'comfyui' ? 'image_comfyui' : 'image_remote';
-    const { jobId, runId } = this.ctx.jobs.startJob({
-      kind: 'image_cover',
-      lane,
-      payload: { bookId, source: opts.source, promptOverride: opts.promptOverride ?? null, negativeOverride: opts.negativeOverride ?? null },
-      task: 'image_cover',
-      provider: primary.provider,
-      model: primary.model ?? primary.workflow ?? 'cover',
-      promptTemplate: 'image_cover',
-      promptVersion: 'v1',
-      bookId,
-      branchId: null,
+    // Check for an in-flight cover and enqueue atomically so rapid requests cannot double-enqueue.
+    return db.tx(() => {
+      const inFlight = db.get<any>("SELECT id FROM jobs WHERE kind = 'image_cover' AND status IN ('queued','running') AND json_extract(payload_json, '$.bookId') = ? LIMIT 1", [bookId]);
+      if (inFlight) throw new AppError('conflict_stale', 'A cover is already being generated for this book.');
+      return this.ctx.jobs.startJob({
+        kind: 'image_cover',
+        lane,
+        payload: { bookId, source: opts.source, promptOverride: opts.promptOverride ?? null, negativeOverride: opts.negativeOverride ?? null },
+        task: 'image_cover',
+        provider: primary.provider,
+        model: primary.model ?? primary.workflow ?? 'cover',
+        promptTemplate: 'image_cover',
+        promptVersion: 'v1',
+        bookId,
+        branchId: null,
+      });
     });
-    return { jobId, runId };
   }
 
   private coverBriefContext(bookId: string) {

@@ -20,7 +20,7 @@ describe('Phase 0 — database and migrations', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bw-mig-'));
     try {
       const { db, migrateResult } = openLibraryDb(dir);
-      expect(migrateResult.applied).toEqual(['0000_init']);
+      expect(migrateResult.applied).toEqual(['0000_init', '0001_embedding_dim_auto', '0002_timeline_source_kind']);
       const tables = db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map((r) => r.name);
       for (const t of [
         'app_settings', 'model_profiles', 'book_embedding_settings', 'context_pins', 'books', 'branches', 'world_profiles', 'entities', 'entity_versions',
@@ -42,6 +42,10 @@ describe('Phase 0 — database and migrations', () => {
       expect(() => db.run("INSERT INTO branches (id, book_id, name, is_main, created_at, updated_at) VALUES ('br2', 'b1', 'Other', 1, ?, ?)", [now, now])).toThrow();
       // Case-insensitive unique branch names
       expect(() => db.run("INSERT INTO branches (id, book_id, name, is_main, created_at, updated_at) VALUES ('br3', 'b1', 'MAIN', 0, ?, ?)", [now, now])).toThrow();
+      // Embedding settings allow dim = 0 (dimension not pinned yet) but reject negative dims
+      expect(() => db.run("INSERT INTO book_embedding_settings (book_id, provider, model, dim, updated_at) VALUES ('b1', 'mock', 'mock-embed-64', 0, ?)", [now])).not.toThrow();
+      expect(() => db.run("UPDATE book_embedding_settings SET dim = -1 WHERE book_id = 'b1'")).toThrow();
+      db.run("DELETE FROM book_embedding_settings WHERE book_id = 'b1'");
       // One active outline per branch/kind
       const o1 = uuidv7();
       const o2 = uuidv7();
@@ -49,6 +53,7 @@ describe('Phase 0 — database and migrations', () => {
       expect(() => db.run("INSERT INTO outlines (id, book_id, branch_id, kind, content_md, status, origin, created_at, updated_at) VALUES (?, 'b1', 'br1', 'arc', '{}', 'active', 'user', ?, ?)", [uuidv7(), now, now])).not.toThrow();
       // Unique active per kind; second ending fails, second arc fails
       expect(() => db.run("INSERT INTO outlines (id, book_id, branch_id, kind, content_md, status, origin, created_at, updated_at) VALUES (?, 'b1', 'br1', 'ending', 'B', 'active', 'user', ?, ?)", [o2, now, now])).toThrow();
+      expect(() => db.run("INSERT INTO outlines (id, book_id, branch_id, kind, content_md, status, origin, created_at, updated_at) VALUES (?, 'b1', 'br1', 'arc', '{}', 'active', 'user', ?, ?)", [uuidv7(), now, now])).toThrow();
       // Partial unique context pin
       db.run("INSERT INTO context_pins (id, book_id, branch_id, target_kind, target_id, mode, created_at) VALUES ('p1', 'b1', 'br1', 'entity', 'e1', 'always_include', ?)", [now]);
       expect(() => db.run("INSERT INTO context_pins (id, book_id, branch_id, target_kind, target_id, mode, created_at) VALUES ('p2', 'b1', 'br1', 'entity', 'e1', 'always_include', ?)", [now])).toThrow();
@@ -84,17 +89,17 @@ describe('Phase 0 — database and migrations', () => {
       const backupsDir = join(dir, 'backups');
       const res = migrate(db, {
         backupsDir,
-        migrations: [...MIGRATIONS, { version: '0001_test', sql: 'CREATE TABLE extra (id TEXT PRIMARY KEY);' }],
+        migrations: [...MIGRATIONS, { version: '9999_test', sql: 'CREATE TABLE extra (id TEXT PRIMARY KEY);' }],
       });
-      expect(res.applied).toEqual(['0001_test']);
+      expect(res.applied).toEqual(['0001_embedding_dim_auto', '0002_timeline_source_kind', '9999_test']);
       expect(res.backupPath).toBeTruthy();
       expect(existsSync(res.backupPath!)).toBe(true);
       // Failing migration rolls back its transaction and is not recorded
       expect(() =>
-        migrate(db, { allowBackup: false, migrations: [...MIGRATIONS, { version: '0001_test', sql: 'SELECT 1;' }, { version: '0002_bad', sql: 'CREATE TABLE broken (x;' }] }),
+        migrate(db, { allowBackup: false, migrations: [...MIGRATIONS, { version: '9999_test', sql: 'SELECT 1;' }, { version: '9998_bad', sql: 'CREATE TABLE broken (x;' }] }),
       ).toThrow();
       const applied = db.all<{ version: string }>('SELECT version FROM schema_migrations').map((r) => r.version);
-      expect(applied).toEqual(['0000_init', '0001_test']);
+      expect(applied).toEqual(['0000_init', '0001_embedding_dim_auto', '0002_timeline_source_kind', '9999_test']);
       expect(db.get("SELECT name FROM sqlite_master WHERE name = 'broken'")).toBeNull();
       db.close();
     } finally {

@@ -99,7 +99,6 @@ function TopBar() {
           </option>
         ))}
       </select>
-      {activeBook && route.screen !== 'book' && route.screen !== 'world' && route.screen !== 'write' && route.screen !== 'review' && route.screen !== 'images' ? null : null}
       {activeBook && branchId && (
         <select className="topbar-select" value={branchId} onChange={(e) => setBranch(e.target.value)} aria-label="Active branch" style={{ maxWidth: 170 }}>
           {activeBook.branches.map((b: any) => (
@@ -176,10 +175,7 @@ function Router() {
   if (route.screen === 'onboarding') return <Onboarding />;
   if (route.screen === 'library') return <Library />;
   if (route.screen === 'settings') return <Settings />;
-  if (!route.bookId) {
-    navigate('/library');
-    return null;
-  }
+  if (!route.bookId) return <Library />;
   if (activeBookLoading && !activeBook) return <Loading label="Loading book…" />;
   if (!activeBook || !branchId) {
     return (

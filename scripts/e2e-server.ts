@@ -13,6 +13,24 @@ const port = Number(process.env.E2E_PORT ?? 4399);
 const launchToken = process.env.E2E_TOKEN ?? 'e2e-launch-token-1234567890';
 const dataRoot = process.env.E2E_DATA_DIR ?? mkdtempSync(join(tmpdir(), 'bw-e2e-'));
 const ownsData = !process.env.E2E_DATA_DIR;
+// Sweep temp dirs left by previous runs: Playwright hard-kills the server on Windows teardown,
+// so the SIGTERM cleanup below never gets a chance to run there.
+if (ownsData) {
+  try {
+    for (const name of readdirSync(tmpdir())) {
+      if (!name.startsWith('bw-e2e-')) continue;
+      const dir = join(tmpdir(), name);
+      if (dir === dataRoot) continue;
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',

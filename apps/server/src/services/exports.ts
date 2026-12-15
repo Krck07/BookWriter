@@ -110,12 +110,16 @@ export class ExportService {
             }
             const bytes = new Uint8Array(readFileSync(full));
             const info = readImageHeader(bytes);
-            const mime = img.mime || info.mime;
+            const mime = info.mime !== 'application/octet-stream' ? info.mime : img.mime || info.mime;
             if (mime === 'image/svg+xml') {
               warnings.push(`Skipped SVG scene image in chapter ${ch.order_index} (raster images only).`);
               continue;
             }
-            const ext = img.file_path.split('.').pop() || info.ext;
+            if (format === 'pdf' && !['image/png', 'image/jpeg'].includes(mime)) {
+              warnings.push(`Skipped ${mime} scene image in chapter ${ch.order_index} (PDF export supports PNG and JPEG only).`);
+              continue;
+            }
+            const ext = info.ext !== 'bin' ? info.ext : img.file_path.split('.').pop() || info.ext;
             images.push({ id: img.id, afterBlockId: blockId, bytes, mime, ext });
           } catch {
             warnings.push(`Skipped unreadable image in chapter ${ch.order_index}.`);
@@ -136,14 +140,18 @@ export class ExportService {
         const rendered = comp.rendered_image_id ? db.get<any>('SELECT * FROM images WHERE id = ?', [comp.rendered_image_id]) : null;
         const layout = CoverLayoutSchema.parse(parseJson(comp.layout_json, {}));
         if (format === 'epub') {
-          const chosen = rendered && rendered.file_path ? rendered : art;
-          if (chosen && chosen.file_path) {
+          // EPUB covers must be raster: many readers and retail pipelines reject an SVG cover-image.
+          // Use the raster cover art (not the SVG typography overlay used for PDF composition).
+          for (const chosen of [art, rendered]) {
+            if (!chosen || !chosen.file_path) continue;
             try {
               const bytes = new Uint8Array(readFileSync(resolveWithin(this.ctx.library.assetsDir, chosen.file_path)));
               const info = readImageHeader(bytes);
               const mime = chosen.mime || info.mime;
-              const ext = info.ext !== 'bin' ? info.ext : mime === 'image/svg+xml' ? 'svg' : 'png';
+              if (mime === 'image/svg+xml' || info.ext === 'svg') continue;
+              const ext = info.ext !== 'bin' ? info.ext : mime === 'image/jpeg' ? 'jpg' : 'png';
               cover = { bytes, mime, ext };
+              break;
             } catch {
               warnings.push('Cover image file was missing; exported without cover.');
             }
@@ -178,28 +186,34 @@ export class ExportService {
           images: images.map((img) => ({ id: img.id, afterBlockId: img.afterBlockId, bytes: img.bytes, mime: img.mime, ext: img.ext, alt: `Illustration from chapter ${row.order_index}`, caption: '' })),
         };
       });
-      bytes = buildEpub({
-        bookId,
-        title: book.title || 'Untitled Book',
-        author: book.author_name ?? undefined,
-        language: 'en',
-        chapters: epubChapters,
-        cover,
-        modifiedAt: new Date(now),
-      });
+      bytes = buildEpub(
+        {
+          bookId,
+          title: book.title || 'Untitled Book',
+          author: book.author_name ?? undefined,
+          language: 'en',
+          chapters: epubChapters,
+          cover,
+          modifiedAt: new Date(now),
+        },
+        { warnings },
+      );
     } else {
       const pdfChapters: PdfChapter[] = chapters.map(({ row, doc, images }, idx) => {
         totalImages += images.length;
         return { title: row.title || `Chapter ${idx + 1}`, doc, images: images.map((img) => ({ id: img.id, afterBlockId: img.afterBlockId, bytes: img.bytes, mime: img.mime })) };
       });
-      bytes = buildPdf({
-        title: book.title || 'Untitled Book',
-        author: book.author_name ?? undefined,
-        chapters: pdfChapters,
-        cover: cover ? { bytes: cover.bytes, mime: cover.mime, layout: cover.layout ?? null } : null,
-        pageSize: payload.pageSize ?? '6x9',
-        modifiedAt: new Date(now),
-      });
+      bytes = buildPdf(
+        {
+          title: book.title || 'Untitled Book',
+          author: book.author_name ?? undefined,
+          chapters: pdfChapters,
+          cover: cover ? { bytes: cover.bytes, mime: cover.mime, layout: cover.layout ?? null } : null,
+          pageSize: payload.pageSize ?? '6x9',
+          modifiedAt: new Date(now),
+        },
+        { warnings },
+      );
     }
     writeFileSync(target, bytes);
     jc.progress({ stage: 'completed', label: 'Export written', fraction: 1 });

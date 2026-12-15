@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { COVER_PRESETS, type CoverLayout } from '@bookwriter/shared';
 import { buildDefaultLayout, renderCoverSvg } from '@bookwriter/core';
@@ -324,9 +324,14 @@ export function Book({ bookId, branchId }: { bookId: string; branchId: string })
   const [metaDirty, setMetaDirty] = useState(false);
   const [metaBusy, setMetaBusy] = useState(false);
   const [metaError, setMetaError] = useState<unknown>(null);
+  const lastBookIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!book) return;
+    const bookChanged = lastBookIdRef.current !== book.id;
+    // A concurrent refresh of the same book (premise save, auto-cover, etc.) must not wipe unsaved edits.
+    if (!bookChanged && metaDirty) return;
+    lastBookIdRef.current = book.id;
     setTitle(book.title ?? '');
     setAuthor(book.authorName ?? '');
     setTargetWords(book.targetWordCount ? String(book.targetWordCount) : '');
@@ -545,6 +550,7 @@ export function Book({ bookId, branchId }: { bookId: string; branchId: string })
   const coverRun = useRunStream(coverActiveRunId, {
     onTerminal: (st) => {
       if (st.terminal) {
+        setCoverRunId(null);
         void qc.invalidateQueries({ queryKey: ['cover', bookId] });
         void qc.invalidateQueries({ queryKey: ['books'] });
         void qc.invalidateQueries({ queryKey: ['book', bookId] });
@@ -783,7 +789,6 @@ export function Book({ bookId, branchId }: { bookId: string; branchId: string })
                             <div className="small">{o.contentMd}</div>
                             <div className="row" style={{ marginTop: 5 }}>
                               <button className="btn btn-sm" onClick={() => void activateOutline(o)}>Select ending</button>
-                              <button className="btn btn-ghost btn-sm" onClick={async () => { await api('PATCH', `${base}/outlines/${o.id}`, { contentMd: o.contentMd }); }} style={{ display: 'none' }}>—</button>
                             </div>
                           </div>
                         ))}

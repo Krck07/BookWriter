@@ -286,7 +286,7 @@ export function createHandlers(ctx: AppContext): Record<string, JobHandler> {
     assertBranchOwned(db, bookId, branchId);
     const action = payload.action === 'regenerate' ? 'regenerate' : 'assist';
     const world = ctx.services.world.getWorld(bookId, branchId);
-    const mode: 'draft' | 'canon' = payload.mode === 'canon' && world.mode === 'canon' ? 'canon' : world.mode === 'canon' ? 'canon' : 'draft';
+    const mode: 'draft' | 'canon' = world.mode === 'canon' ? 'canon' : 'draft';
     let threadId: string | null = payload.threadId ?? null;
     let history: Array<{ role: string; content: string }> = [];
     let instruction = String(payload.message ?? '');
@@ -577,44 +577,43 @@ export function createHandlers(ctx: AppContext): Record<string, JobHandler> {
     const db = ctx.db;
     const { bookId, branchId, chapterId } = jc.job.payload;
     assertBranchOwned(db, bookId, branchId);
-    let mentions: any[] = Array.isArray(jc.job.payload.mentions) ? jc.job.payload.mentions : [];
-    if (!mentions.length && chapterId) {
-      const chapter = db.get<any>('SELECT * FROM chapters WHERE id = ?', [chapterId]);
-      if (chapter?.active_revision_id) {
-        const rows = db.all<any>("SELECT * FROM mention_links WHERE chapter_id = ? AND revision_id = ? AND status = 'pending'", [chapterId, chapter.active_revision_id]);
-        const rev = db.get<any>('SELECT doc_json FROM content_revisions WHERE id = ?', [chapter.active_revision_id]);
-        const doc = parseJson<any[]>(rev?.doc_json, []);
-        const entities = ctx.services.world.canonEntitiesAt(branchId, Number.MAX_SAFE_INTEGER);
-        mentions = rows.map((r) => {
-          const block = doc.find((b) => b.id === r.block_id);
-          const blockText = (block?.content ?? []).map((c: any) => (c.type === 'text' ? c.text : '')).join('');
-          const context = blockText.slice(Math.max(0, r.start_offset - 100), r.end_offset + 100);
-          return {
-            id: r.id,
-            text: r.mention_text,
-            context,
-            candidates: entities
-              .filter((e: any) => [e.name, ...(e.aliases ?? [])].some((n: string) => n.length >= 3 && (context.toLowerCase().includes(n.toLowerCase()) || e.summary.toLowerCase().includes(r.mention_text.toLowerCase()))))
-              .slice(0, 8)
-              .map((e: any) => ({ id: e.id, name: e.name, summary: e.summary })),
-          };
-        });
-      }
-    }
+    const chapter = chapterId ? db.get<any>('SELECT * FROM chapters WHERE id = ? AND branch_id = ?', [chapterId, branchId]) : null;
+    if (!chapter?.active_revision_id) return { result: { updated: 0, resolutions: [] } };
+    const activeRevisionId: string = chapter.active_revision_id;
+    const cutoff = Math.max(0, chapter.order_index - 1);
+    // Always derive mentions server-side from this chapter's pending mention_links (never trust a
+    // client-supplied mention list, which could reference another branch's rows).
+    const rows = db.all<any>("SELECT * FROM mention_links WHERE chapter_id = ? AND branch_id = ? AND revision_id = ? AND status = 'pending'", [chapter.id, branchId, activeRevisionId]);
+    const rev = db.get<any>('SELECT doc_json FROM content_revisions WHERE id = ?', [activeRevisionId]);
+    const doc = parseJson<any[]>(rev?.doc_json, []);
+    const entities = ctx.services.world.canonEntitiesAt(branchId, cutoff);
+    const mentions = rows.map((r) => {
+      const block = doc.find((b) => b.id === r.block_id);
+      const blockText = (block?.content ?? []).map((c: any) => (c.type === 'text' ? c.text : '')).join('');
+      const context = blockText.slice(Math.max(0, r.start_offset - 100), r.end_offset + 100);
+      return {
+        id: r.id,
+        text: r.mention_text,
+        context,
+        candidates: entities
+          .filter((e: any) => [e.name, ...(e.aliases ?? [])].some((n: string) => n.length >= 3 && (context.toLowerCase().includes(n.toLowerCase()) || e.summary.toLowerCase().includes(r.mention_text.toLowerCase()))))
+          .slice(0, 8)
+          .map((e: any) => ({ id: e.id, name: e.name, summary: e.summary })),
+      };
+    });
     if (!mentions.length) return { result: { updated: 0, resolutions: [] } };
-    const built = await ctx.services.contextBuilder.build({ task: 'entity_linking', bookId, branchId, signal: jc.signal, extraData: { mentions } });
+    const built = await ctx.services.contextBuilder.build({ task: 'entity_linking', bookId, branchId, chapterId: chapter.id, cutoff, signal: jc.signal, extraData: { mentions } });
     const res = await streamStructured({ jc, built, zod: EntityLinkingOutputSchema, task: 'entity_linking' });
     let updated = 0;
-    const now = nowMs();
     const resolutions = res.value.resolutions ?? [];
     for (const r of resolutions) {
       const m = mentions.find((x) => x.id === r.mentionId);
       if (!m) continue;
       if (r.entityId && !m.candidates.some((c: any) => c.id === r.entityId)) continue;
-      const row = db.get<any>('SELECT * FROM mention_links WHERE id = ?', [r.mentionId]);
+      const row = db.get<any>('SELECT * FROM mention_links WHERE id = ? AND chapter_id = ? AND branch_id = ? AND revision_id = ?', [r.mentionId, chapter.id, branchId, activeRevisionId]);
       if (!row || ['confirmed', 'rejected'].includes(row.status)) continue;
       const conf = Math.max(0, Math.min(1, r.confidence));
-      db.run('UPDATE mention_links SET entity_id = ?, confidence = ?, status = ? WHERE id = ?', [r.entityId ?? null, conf, 'pending', r.mentionId]);
+      db.run("UPDATE mention_links SET entity_id = ?, confidence = ?, status = 'pending' WHERE id = ? AND chapter_id = ? AND branch_id = ?", [r.entityId ?? null, conf, r.mentionId, chapter.id, branchId]);
       updated++;
     }
     return { result: { updated, resolutions }, outputJson: res.value, usage: res.usage, validation: res.validation };

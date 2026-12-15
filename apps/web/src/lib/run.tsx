@@ -103,6 +103,20 @@ export function useRunStream(runId: string | null, opts: { onTerminal?: (state: 
   stateRef.current = state;
   const onTerminalRef = useRef(opts.onTerminal);
   onTerminalRef.current = opts.onTerminal;
+  const firedTerminalRef = useRef<string | null>(null);
+
+  // Fire the terminal callback from an effect (never inside a state updater, which must stay pure
+  // and is double-invoked under StrictMode).
+  useEffect(() => {
+    if (!state.terminal) {
+      firedTerminalRef.current = null;
+      return;
+    }
+    if (state.runId && firedTerminalRef.current !== state.runId) {
+      firedTerminalRef.current = state.runId;
+      onTerminalRef.current?.(state);
+    }
+  }, [state]);
 
   useEffect(() => {
     if (!runId) {
@@ -143,11 +157,7 @@ export function useRunStream(runId: string | null, opts: { onTerminal?: (state: 
           if (disposed) return;
           if (['run.completed', 'run.failed', 'run.cancelled'].includes(ev.type)) {
             gotTerminal = true;
-            setState((prev) => {
-              const next = reduceEvent(prev.runId === runId ? prev : { ...emptyState, runId }, ev);
-              setTimeout(() => onTerminalRef.current?.(next), 0);
-              return next;
-            });
+            setState((prev) => reduceEvent(prev.runId === runId ? prev : { ...emptyState, runId }, ev));
           } else {
             apply(ev);
           }
@@ -173,7 +183,6 @@ export function useRunStream(runId: string | null, opts: { onTerminal?: (state: 
                   usage: run.usage ?? null,
                   validation: run.validation ?? null,
                 };
-                setTimeout(() => onTerminalRef.current?.(terminalState), 0);
                 return terminalState;
               }
               return { ...prev, run };

@@ -50,7 +50,7 @@ function renderBlock(block: DocBlock): string {
   return docToXhtml([block]);
 }
 
-export function buildEpub(book: EpubBook): Uint8Array {
+export function buildEpub(book: EpubBook, opts: { warnings?: string[] } = {}): Uint8Array {
   const identifier = book.identifier ?? `urn:uuid:${uuidv7()}`;
   const language = book.language ?? 'en';
   const modified = (book.modifiedAt ?? new Date()).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -58,7 +58,7 @@ export function buildEpub(book: EpubBook): Uint8Array {
   const chapterFiles: Array<{ id: string; href: string; title: string; xhtml: string }> = [];
   const imageItems: Array<{ id: string; href: string; mediaType: string }> = [];
   const usedImageIds = new Set<string>();
-  const warnings: string[] = [];
+  const warnings: string[] = opts.warnings ?? [];
 
   book.chapters.forEach((ch, idx) => {
     const n = idx + 1;
@@ -128,10 +128,10 @@ export function buildEpub(book: EpubBook): Uint8Array {
   ];
   if (coverHref) {
     manifest.push(`<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>`);
-    manifest.push(`<item id="cover-image" href="${coverHref}" media-type="${escapeHtml(book.cover!.mime)}" properties="cover-image"/>`);
+    manifest.push(`<item id="cover-image" href="${escapeHtml(coverHref)}" media-type="${escapeHtml(book.cover!.mime)}" properties="cover-image"/>`);
   }
-  for (const ch of chapterFiles) manifest.push(`<item id="${ch.id}" href="${ch.href}" media-type="application/xhtml+xml"/>`);
-  for (const img of imageItems) manifest.push(`<item id="${img.id}" href="${img.href}" media-type="${img.mediaType}"/>`);
+  for (const ch of chapterFiles) manifest.push(`<item id="${escapeHtml(ch.id)}" href="${escapeHtml(ch.href)}" media-type="application/xhtml+xml"/>`);
+  for (const img of imageItems) manifest.push(`<item id="${escapeHtml(img.id)}" href="${escapeHtml(img.href)}" media-type="${escapeHtml(img.mediaType)}"/>`);
 
   const spine: string[] = [];
   if (coverHref) spine.push(`<itemref idref="cover-page"/>`);

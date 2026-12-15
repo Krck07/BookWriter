@@ -11,11 +11,25 @@ export class BranchService {
     return this.ctx.db;
   }
 
+  /** Draft (staged) worlds have no effective positions and are not copied; refuse to fork mid-staging. */
+  private assertWorldCommittedForFork(db: Db, branchId: string): void {
+    const profile = db.get<any>('SELECT canon_status, summary FROM world_profiles WHERE branch_id = ?', [branchId]);
+    if (!profile || profile.canon_status === 'canon') return;
+    const hasStagedContent =
+      Boolean(String(profile.summary ?? '').trim()) ||
+      Boolean(db.get<any>('SELECT 1 AS x FROM entities WHERE branch_id = ? LIMIT 1', [branchId])) ||
+      Boolean(db.get<any>('SELECT 1 AS x FROM threads WHERE branch_id = ? LIMIT 1', [branchId]));
+    if (hasStagedContent) {
+      throw new AppError('conflict_stale', 'The world is still a draft in staging. Commit it to canon before forking this branch (staged worlds are not copied).');
+    }
+  }
+
   startFork(bookId: string, input: { fromBranchId: string; chapterId?: string; orderIndex?: number; name: string; note?: string }) {
     const db = this.db();
     const book = db.get<any>('SELECT id FROM books WHERE id = ?', [bookId]);
     if (!book) throw new AppError('not_found', 'Book not found');
     const source = assertBranchOwned(db, bookId, input.fromBranchId);
+    this.assertWorldCommittedForFork(db, source.id);
     const name = input.name.trim();
     if (!name) throw new AppError('validation_failed', 'Branch name is required');
     const dup = db.get<any>('SELECT id FROM branches WHERE book_id = ? AND LOWER(name) = LOWER(?)', [bookId, name]);
@@ -70,6 +84,7 @@ export class BranchService {
     const { bookId, fromBranchId, name, k } = payload;
     const source = db.get<any>('SELECT * FROM branches WHERE id = ? AND book_id = ?', [fromBranchId, bookId]);
     if (!source) throw new AppError('not_found', 'Source branch not found');
+    this.assertWorldCommittedForFork(db, fromBranchId);
     const dup = db.get<any>('SELECT id FROM branches WHERE book_id = ? AND LOWER(name) = LOWER(?)', [bookId, name.trim()]);
     if (dup) throw new AppError('validation_failed', `A branch named "${name}" already exists in this book.`);
     const newBranchId = uuidv7();
@@ -79,6 +94,16 @@ export class BranchService {
        VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
       [newBranchId, bookId, name.trim(), fromBranchId, sourceChapter?.id ?? null, k, payload.note ?? null, now, now],
     );
+    // Context pins are user configuration (not derived data): carry them to the new branch.
+    let pinsCopied = 0;
+    const pins = db.all<any>('SELECT * FROM context_pins WHERE branch_id = ?', [fromBranchId]);
+    for (const p of pins) {
+      db.run(
+        'INSERT INTO context_pins (id, book_id, branch_id, target_kind, target_id, mode, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [uuidv7(), bookId, newBranchId, p.target_kind, p.target_kind === 'note' ? null : (p.target_id ?? null), p.mode, p.note ?? null, p.created_at],
+      );
+      pinsCopied++;
+    }
     jc.progress({ stage: 'copying', label: 'Copying world and canon…', fraction: 0.1 });
 
     // World profile + canonical profile versions.
@@ -138,8 +163,8 @@ export class BranchService {
       copiedVersionIds.add(v.id);
       db.run(
         `INSERT INTO entity_versions (branch_id, id, entity_id, version_no, effective_pos, name, aliases_json, summary, details_json, status, locked_fields_json, source_kind, change_id, origin_run_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-        [newBranchId, v.id, v.entity_id, v.version_no, v.effective_pos, v.name, v.aliases_json, v.summary, v.details_json, v.status, v.locked_fields_json, v.source_kind, v.created_at],
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+        [newBranchId, v.id, v.entity_id, v.version_no, v.effective_pos, v.name, v.aliases_json, v.summary, v.details_json, v.status, v.locked_fields_json, v.source_kind, v.change_id ?? null, v.created_at],
       );
     }
     jc.progress({ stage: 'copying', label: 'Copying relations, threads, events…', fraction: 0.25 });
@@ -153,8 +178,8 @@ export class BranchService {
       if (!copiedEntityIds.has(r.from_entity_id) || !copiedEntityIds.has(r.to_entity_id)) continue;
       db.run(
         `INSERT INTO relations (branch_id, id, from_entity_id, to_entity_id, kind, description, canon_status, effective_pos, removed_pos, source_kind, change_id, origin_run_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'canon', ?, NULL, ?, NULL, NULL, ?, ?)`,
-        [newBranchId, r.id, r.from_entity_id, r.to_entity_id, r.kind, r.description ?? '', r.effective_pos, r.source_kind, r.created_at, now],
+         VALUES (?, ?, ?, ?, ?, ?, 'canon', ?, NULL, ?, ?, NULL, ?, ?)`,
+        [newBranchId, r.id, r.from_entity_id, r.to_entity_id, r.kind, r.description ?? '', r.effective_pos, r.source_kind, r.change_id ?? null, r.created_at, now],
       );
       relationsCopied++;
     }
@@ -169,8 +194,8 @@ export class BranchService {
       for (const v of versions) {
         db.run(
           `INSERT INTO thread_versions (branch_id, id, thread_id, version_no, effective_pos, title, description, state, source_kind, change_id, origin_run_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-          [newBranchId, v.id, v.thread_id, v.version_no, v.effective_pos, v.title, v.description ?? '', v.state, v.source_kind, v.created_at],
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+          [newBranchId, v.id, v.thread_id, v.version_no, v.effective_pos, v.title, v.description ?? '', v.state, v.source_kind, v.change_id ?? null, v.created_at],
         );
       }
       threadsCopied++;
@@ -266,15 +291,6 @@ export class BranchService {
         }
       }
     }
-    if (oldChangeToNew.size) {
-      for (const [oldId, newId] of oldChangeToNew) {
-        db.run('UPDATE entity_versions SET change_id = ? WHERE branch_id = ? AND change_id = ?', [newId, newBranchId, oldId]);
-        db.run('UPDATE relations SET change_id = ? WHERE branch_id = ? AND change_id = ?', [newId, newBranchId, oldId]);
-        db.run('UPDATE thread_versions SET change_id = ? WHERE branch_id = ? AND change_id = ?', [newId, newBranchId, oldId]);
-        db.run('UPDATE timeline_events SET change_id = ? WHERE branch_id = ? AND change_id = ?', [newId, newBranchId, oldId]);
-      }
-    }
-
     // Timeline events position <= k (including soft-deleted <= k).
     const events = db.all<any>('SELECT * FROM timeline_events WHERE branch_id = ? AND position <= ? ORDER BY position ASC, created_at ASC', [fromBranchId, k]);
     let eventsCopied = 0;
@@ -288,6 +304,23 @@ export class BranchService {
         [newBranchId, ev.id, mappedChapter ?? ev.chapter_id ?? null, ev.position, ev.title, ev.summary ?? '', JSON.stringify(participants), ev.details_json ?? '{}', deletedPos, ev.source_kind, ev.change_id ?? null, ev.created_at, now],
       );
       eventsCopied++;
+    }
+
+    // Remap change provenance to the copied change rows. Runs AFTER timeline events are copied;
+    // any change_id that was not copied (e.g. world_canon change sets are branch-scoped and not
+    // copied) is nulled so no row references another branch's change record.
+    const newChangeIds = [...oldChangeToNew.values()];
+    for (const [oldId, newId] of oldChangeToNew) {
+      for (const table of ['entity_versions', 'relations', 'thread_versions', 'timeline_events']) {
+        db.run(`UPDATE ${table} SET change_id = ? WHERE branch_id = ? AND change_id = ?`, [newId, newBranchId, oldId]);
+      }
+    }
+    for (const table of ['entity_versions', 'relations', 'thread_versions', 'timeline_events']) {
+      if (newChangeIds.length) {
+        db.run(`UPDATE ${table} SET change_id = NULL WHERE branch_id = ? AND change_id IS NOT NULL AND change_id NOT IN (${newChangeIds.map(() => '?').join(',')})`, [newBranchId, ...newChangeIds]);
+      } else {
+        db.run(`UPDATE ${table} SET change_id = NULL WHERE branch_id = ? AND change_id IS NOT NULL`, [newBranchId]);
+      }
     }
 
     // Mention links for active revisions of copied chapters.
@@ -379,6 +412,7 @@ export class BranchService {
       mentionsCopied,
       imagesCopied,
       embeddingsCopied,
+      pinsCopied,
     };
   }
 }

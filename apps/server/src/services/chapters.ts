@@ -544,7 +544,7 @@ export class ChapterService {
     }
     const partial = String(run.partial_output ?? '').trim();
     if (!partial) throw new AppError('validation_failed', 'This run has no partial text to keep.');
-    const existing = db.get<any>("SELECT * FROM edit_proposals WHERE origin_run_id = ? AND kind = 'full_draft' LIMIT 1", [runId]);
+    const existing = db.get<any>("SELECT * FROM edit_proposals WHERE origin_run_id = ? AND kind = 'full_draft' ORDER BY created_at ASC LIMIT 1", [runId]);
     if (existing) return { proposal: this.getProposal(existing.id), alreadyKept: true };
     if (!run.chapter_id) throw new AppError('validation_failed', 'Run is not attached to a chapter');
     const { chapter } = this.verifyChapter(run.chapter_id);
@@ -781,31 +781,35 @@ export class ChapterService {
     } else {
       throw new AppError('validation_failed', 'Unknown edit scope');
     }
-    const userMsg = this.addMessage(threadId, 'user', content);
-    const { jobId, runId } = this.ctx.jobs.startJob({
-      kind: 'chapter_chat_edit',
-      lane: thread.branch_id ? this.textLaneForBook(thread.book_id) : 'text_local',
-      payload: {
-        threadId,
-        messageId: userMsg.id,
-        chapterId: chapter.id,
+    // Persist the user message, its job/run, and the run link atomically: a failed enqueue must not
+    // leave an unanswered user message behind.
+    return db.tx(() => {
+      const userMsg = this.addMessage(threadId, 'user', content);
+      const { jobId, runId } = this.ctx.jobs.startJob({
+        kind: 'chapter_chat_edit',
+        lane: thread.branch_id ? this.textLaneForBook(thread.book_id) : 'text_local',
+        payload: {
+          threadId,
+          messageId: userMsg.id,
+          chapterId: chapter.id,
+          bookId: thread.book_id,
+          branchId: chapter.branch_id,
+          baseRevisionId: activeRevisionId,
+          kind,
+          target,
+          instruction: content,
+        },
+        task: 'chapter_chat_edit',
         bookId: thread.book_id,
         branchId: chapter.branch_id,
-        baseRevisionId: activeRevisionId,
-        kind,
-        target,
-        instruction: content,
-      },
-      task: 'chapter_chat_edit',
-      bookId: thread.book_id,
-      branchId: chapter.branch_id,
-      chapterId: chapter.id,
-      revisionId: activeRevisionId,
-      promptTemplate: 'chapter_chat_edit',
-      promptVersion: 'v1',
+        chapterId: chapter.id,
+        revisionId: activeRevisionId,
+        promptTemplate: 'chapter_chat_edit',
+        promptVersion: 'v1',
+      });
+      db.run('UPDATE chat_messages SET run_id = ? WHERE id = ?', [runId, userMsg.id]);
+      return { threadId, message: { ...userMsg, runId }, jobId, runId };
     });
-    db.run('UPDATE chat_messages SET run_id = ? WHERE id = ?', [runId, userMsg.id]);
-    return { threadId, message: { ...userMsg, runId }, jobId, runId };
   }
 
   private textLaneForBook(bookId: string): 'text_local' | 'text_remote' {

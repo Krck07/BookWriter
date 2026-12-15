@@ -68,6 +68,50 @@ function blockText(block: DocBlock): string {
     .join('');
 }
 
+function inlinePlainText(content: InlineContent[] | undefined): string {
+  return (content ?? [])
+    .map((c: any) => (c.type === 'text' ? c.text : c.type === 'link' ? (c.content ?? []).map((t: any) => t.text).join('') : ''))
+    .join('');
+}
+
+/** Splits inline content at a plain-text character offset, preserving inline styles on both sides. */
+function splitInlineAt(content: InlineContent[], offset: number): { before: InlineContent[]; after: InlineContent[] } {
+  const before: InlineContent[] = [];
+  const after: InlineContent[] = [];
+  let remaining = Math.max(0, offset);
+  for (const c of content) {
+    if (c.type === 'link') {
+      const text = (c.content ?? []).map((t) => t.text).join('');
+      if (remaining >= text.length) {
+        before.push(c);
+        remaining -= text.length;
+      } else if (remaining <= 0) {
+        after.push(c);
+      } else {
+        const styles = c.content?.[0]?.styles;
+        const mk = (t: string) => ({ type: 'text' as const, text: t, ...(styles ? { styles } : {}) });
+        before.push({ type: 'link', href: c.href, content: [mk(text.slice(0, remaining))] });
+        after.push({ type: 'link', href: c.href, content: [mk(text.slice(remaining))] });
+        remaining = 0;
+      }
+      continue;
+    }
+    const text = c.text;
+    if (remaining >= text.length) {
+      before.push(c);
+      remaining -= text.length;
+    } else if (remaining <= 0) {
+      after.push(c);
+    } else {
+      const styles = c.styles;
+      before.push({ type: 'text', text: text.slice(0, remaining), ...(styles ? { styles } : {}) });
+      after.push({ type: 'text', text: text.slice(remaining), ...(styles ? { styles } : {}) });
+      remaining = 0;
+    }
+  }
+  return { before, after };
+}
+
 function EditableBlock({
   block,
   version,
@@ -91,10 +135,11 @@ function EditableBlock({
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (ref.current && ref.current.dataset.bwVersion !== String(version)) {
-      ref.current.innerHTML = inlineToHtmlSafe(block.content);
-      ref.current.dataset.bwVersion = String(version);
-    }
+    const el = ref.current;
+    if (!el || el.dataset.bwVersion === String(version)) return;
+    el.dataset.bwVersion = String(version);
+    const html = inlineToHtmlSafe(block.content);
+    if (el.innerHTML !== html) el.innerHTML = html;
   }, [version, block.id]);
   const cls = `block-content ${block.type === 'heading' ? `block-heading block-h${Math.min(3, Number(block.props?.level ?? 2))}` : ''} ${block.type === 'quote' ? 'block-quote' : ''} ${block.type === 'codeBlock' ? 'block-code' : ''}`;
   return (
@@ -144,6 +189,7 @@ export function BlockEditor({ doc, readOnly = false, onChange, selectedBlockIds,
   const [blocks, setBlocks] = useState<Doc>(doc);
   const [version, setVersion] = useState(0);
   const emittedRef = useRef<Doc | null>(null);
+  const blocksRef = useRef<Doc>(doc);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const refsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const activeIdRef = useRef<string | null>(null);
@@ -153,6 +199,7 @@ export function BlockEditor({ doc, readOnly = false, onChange, selectedBlockIds,
   useEffect(() => {
     if (doc !== emittedRef.current) {
       emittedRef.current = null;
+      blocksRef.current = doc;
       setBlocks(doc);
       setVersion((v) => v + 1);
     }
@@ -177,6 +224,7 @@ export function BlockEditor({ doc, readOnly = false, onChange, selectedBlockIds,
   const commit = useCallback(
     (next: Doc) => {
       emittedRef.current = next;
+      blocksRef.current = next;
       setBlocks(next);
       onChange(next);
     },
@@ -190,18 +238,19 @@ export function BlockEditor({ doc, readOnly = false, onChange, selectedBlockIds,
 
   const handleInput = useCallback(
     (blockId: string, el: HTMLElement) => {
-      setBlocks((prev) => {
-        const next = prev.map((b) => (b.id === blockId ? { ...b, content: domToInline(el) } : b));
-        emittedRef.current = next;
-        onChange(next);
-        return next;
-      });
+      const prev = blocksRef.current;
+      const next = prev.map((b) => (b.id === blockId ? { ...b, content: domToInline(el) } : b));
+      emittedRef.current = next;
+      blocksRef.current = next;
+      setBlocks(next);
+      onChange(next);
     },
     [onChange],
   );
 
   const setType = (type: string) => {
-    const id = activeIdRef.current ?? selectedBlockIds[selectedBlockIds.length - 1] ?? blocks[0]?.id;
+    const current = blocksRef.current;
+    const id = activeIdRef.current ?? selectedBlockIds[selectedBlockIds.length - 1] ?? current[0]?.id;
     if (!id) return;
     let nextType: any = type;
     let props: Record<string, unknown> | undefined;
@@ -212,28 +261,27 @@ export function BlockEditor({ doc, readOnly = false, onChange, selectedBlockIds,
       nextType = 'heading';
       props = { level: 3 };
     }
-    commit(
-      blocks.map((b) =>
-        b.id === id
-          ? {
-              ...b,
-              type: nextType,
-              props: nextType === 'heading' ? props : nextType === 'divider' ? undefined : b.props && b.props.level ? undefined : b.props,
-              content: nextType === 'divider' ? undefined : b.type === 'divider' ? [] : b.content,
-            }
-          : b,
-      ),
+    const updated = current.map((b) =>
+      b.id === id
+        ? {
+            ...b,
+            type: nextType,
+            props: nextType === 'heading' ? props : nextType === 'divider' ? undefined : b.props && b.props.level ? undefined : b.props,
+            // Keep content when converting to a divider (ignored while a divider; restored if converted back).
+            content: nextType === 'divider' ? b.content : b.type === 'divider' ? [] : b.content,
+          }
+        : b,
     );
     if (nextType === 'divider') {
       // Insert a paragraph after a new divider for continued typing
-      const idx = blocks.findIndex((b) => b.id === id);
+      const idx = current.findIndex((b) => b.id === id);
       const para: DocBlock = { id: uuidv7(), type: 'paragraph', content: [] };
-      const withPara = [...blocks.slice(0, idx + 1), para, ...blocks.slice(idx + 1)];
-      emittedRef.current = withPara;
-      setBlocks(withPara);
-      onChange(withPara);
+      const withPara = [...updated.slice(0, idx + 1), para, ...updated.slice(idx + 1)];
       pendingFocusRef.current = { id: para.id, caret: 'start' };
       setVersion((v) => v + 1);
+      commit(withPara);
+    } else {
+      commit(updated);
     }
   };
 
@@ -297,9 +345,22 @@ export function BlockEditor({ doc, readOnly = false, onChange, selectedBlockIds,
       } else {
         before = e.currentTarget.innerText;
       }
+      // Split the serialized inline content at the caret offset so bold/italic/code/strike survive the split.
+      const fullContent = domToInline(e.currentTarget);
+      const fullText = inlinePlainText(fullContent);
+      const beforeLen = Math.min(before.length, fullText.length);
+      const afterLen = Math.min(after.length, fullText.length - beforeLen);
+      const split = splitInlineAt(fullContent, beforeLen);
+      const beforeContent = split.before;
+      let afterContent = after ? split.after : [];
+      if (after && afterLen > 0) {
+        // Drop any selected (replaced) range in the middle: keep only the trailing `after` text.
+        const restLen = inlinePlainText(split.after).length;
+        if (restLen > afterLen) afterContent = splitInlineAt(split.after, restLen - afterLen).after;
+      }
       const idx = blocks.findIndex((b) => b.id === blockId);
       const newId = uuidv7();
-      const nextParagraph: DocBlock = { id: newId, type: 'paragraph', content: after ? [{ type: 'text', text: after }] : [] };
+      const nextParagraph: DocBlock = { id: newId, type: 'paragraph', content: afterContent };
       let next: Doc;
       if (block.type === 'divider') {
         next = [...blocks.slice(0, idx + 1), nextParagraph, ...blocks.slice(idx + 1)];
@@ -309,13 +370,13 @@ export function BlockEditor({ doc, readOnly = false, onChange, selectedBlockIds,
           next = blocks.map((b) => (b.id === blockId ? { ...b, type: 'paragraph', props: undefined } : b));
           pendingFocusRef.current = { id: blockId, caret: 'start' };
         } else {
-          const updated = { ...block, content: before ? [{ type: 'text' as const, text: before }] : [] };
-          const newItem: DocBlock = { id: newId, type: block.type, content: after ? [{ type: 'text', text: after }] : [] };
+          const updated = { ...block, content: beforeContent };
+          const newItem: DocBlock = { id: newId, type: block.type, content: afterContent };
           next = [...blocks.slice(0, idx), updated, newItem, ...blocks.slice(idx + 1)];
           pendingFocusRef.current = { id: newId, caret: 'start' };
         }
       } else {
-        const updated = { ...block, content: before ? [{ type: 'text' as const, text: before }] : [] };
+        const updated = { ...block, content: beforeContent };
         next = [...blocks.slice(0, idx), updated, nextParagraph, ...blocks.slice(idx + 1)];
         pendingFocusRef.current = { id: newId, caret: 'start' };
       }
@@ -370,7 +431,8 @@ export function BlockEditor({ doc, readOnly = false, onChange, selectedBlockIds,
   };
 
   const focusedBlock = activeId ? blocks.find((b) => b.id === activeId) : null;
-  const toolbarType = focusedBlock?.type === 'heading' ? `heading${Math.min(3, Number(focusedBlock.props?.level ?? 2))}` : focusedBlock?.type ?? 'paragraph';
+  const rawToolbarType = focusedBlock?.type === 'heading' ? `heading${Math.min(3, Number(focusedBlock.props?.level ?? 2))}` : focusedBlock?.type ?? 'paragraph';
+  const toolbarType = BLOCK_MENU.some((m) => m.id === rawToolbarType) ? rawToolbarType : 'paragraph';
 
   return (
     <div
@@ -403,7 +465,7 @@ export function BlockEditor({ doc, readOnly = false, onChange, selectedBlockIds,
           const selected = selectedBlockIds.includes(b.id);
           if (b.type === 'divider') {
             return (
-              <React.Fragment key={`${b.id}-${version}`}>
+              <React.Fragment key={b.id}>
                 <div className={`block-row ${selected ? 'selected' : ''}`} data-block-id={b.id} onClick={() => { activeIdRef.current = b.id; setActiveId(b.id); onActiveBlockChange?.(b.id); }}>
                   <div className="block-gutter">
                     {!readOnly && <button title="Select block for AI chat" onClick={(e) => { e.stopPropagation(); toggleSelect(b.id, selectedBlockIds, onSelectedBlockIdsChange); }}>{selected ? '☑' : '☐'}</button>}

@@ -34,7 +34,7 @@ export function textBlock(text: string, type: BlockType = 'paragraph', props?: R
 }
 
 function escapeInline(text: string): string {
-  return text.replace(/([\\*_`\[\]])/g, '\\$1');
+  return text.replace(/([\\*_`\[\]~])/g, '\\$1');
 }
 
 function inlineToMarkdown(content: InlineContent[] | undefined): string {
@@ -43,14 +43,26 @@ function inlineToMarkdown(content: InlineContent[] | undefined): string {
   for (const c of content) {
     if (c.type === 'link') {
       const label = c.content.map((t) => t.text).join('');
-      out += `[${escapeInline(label)}](${c.href})`;
+      // Angle-bracket destinations handle spaces/parentheses safely.
+      const href = /[\s()<>]/.test(c.href) ? `<${c.href.replace(/>/g, '%3E')}>` : c.href;
+      out += `[${escapeInline(label)}](${href})`;
+      continue;
+    }
+    const s = c.styles ?? {};
+    if (s.code) {
+      const raw = c.text;
+      const fence = raw.includes('`') ? '``' : '`';
+      const pad = raw.startsWith('`') || raw.endsWith('`') ? ' ' : '';
+      let code = `${fence}${pad}${raw}${pad}${fence}`;
+      if (s.bold) code = `**${code}**`;
+      if (s.italic) code = `*${code}*`;
+      if (s.strike) code = `~~${code}~~`;
+      out += code;
       continue;
     }
     let t = escapeInline(c.text);
     // Preserve hard line breaks inside a block.
     t = t.replace(/\n/g, '  \n');
-    const s = c.styles ?? {};
-    if (s.code) t = `\`${c.text}\``;
     if (s.bold) t = `**${t}**`;
     if (s.italic) t = `*${t}*`;
     if (s.strike) t = `~~${t}~~`;
@@ -547,14 +559,24 @@ export function diffReplacementSummary(targetWords: number, proposedWords: numbe
   return `Replaces ${blockCount} block${blockCount === 1 ? '' : 's'}: ${targetWords} → ${proposedWords} words (${sign}${proposedWords - targetWords})`;
 }
 
-/** Escape text for safe HTML/XHTML output. */
+/** Escape text for safe HTML/XHTML output (also strips XML 1.0-illegal control characters). */
 export function escapeHtml(text: string): string {
   return text
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/** Allows relative URLs and safe absolute schemes only (no javascript:/data: etc. in exports). */
+function sanitizeHref(href: string): string | null {
+  const trimmed = href.trim();
+  if (!trimmed) return null;
+  const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+  if (scheme && !['http', 'https', 'mailto'].includes(scheme[1].toLowerCase())) return null;
+  return trimmed;
 }
 
 /** Renders inline content to safe XHTML (no raw HTML injection). */
@@ -564,7 +586,8 @@ export function inlineToHtml(content: InlineContent[] | undefined): string {
   for (const c of content) {
     if (c.type === 'link') {
       const label = escapeHtml(c.content.map((t) => t.text).join('')).replace(/\n/g, '<br/>');
-      out += `<a href="${escapeHtml(c.href)}">${label}</a>`;
+      const safe = sanitizeHref(c.href);
+      out += safe ? `<a href="${escapeHtml(safe)}">${label}</a>` : label;
       continue;
     }
     let t = escapeHtml(c.text).replace(/\n/g, '<br/>');
@@ -581,36 +604,51 @@ export function inlineToHtml(content: InlineContent[] | undefined): string {
 /** Renders doc blocks to XHTML (used by EPUB export). */
 export function docToXhtml(doc: Doc): string {
   const parts: string[] = [];
+  let listTag: string | null = null;
+  let listItems: string[] = [];
+  const flushList = () => {
+    if (!listTag) return;
+    parts.push(`<${listTag}>${listItems.join('')}</${listTag}>`);
+    listTag = null;
+    listItems = [];
+  };
   for (const b of doc) {
     const inner = inlineToHtml(b.content);
-    switch (b.type) {
-      case 'heading': {
-        const level = Math.min(6, Math.max(2, Number(b.props?.level ?? 2)));
-        parts.push(`<h${level}>${inner}</h${level}>`);
-        break;
+    if (b.type === 'bulletListItem' || b.type === 'numberedListItem' || b.type === 'checkListItem') {
+      // Consecutive list items share a single <ul>/<ol> container (valid, semantically correct lists).
+      const tag = b.type === 'numberedListItem' ? 'ol' : b.type === 'checkListItem' ? 'ul class="checklist"' : 'ul';
+      if (listTag !== tag) {
+        flushList();
+        listTag = tag;
       }
-      case 'bulletListItem':
-        parts.push(`<ul><li>${inner}</li></ul>`);
-        break;
-      case 'numberedListItem':
-        parts.push(`<ol><li>${inner}</li></ol>`);
-        break;
-      case 'checkListItem':
-        parts.push(`<ul class="checklist"><li>${b.props?.checked ? '☑' : '☐'} ${inner}</li></ul>`);
-        break;
-      case 'quote':
-        parts.push(`<blockquote><p>${inner}</p></blockquote>`);
-        break;
-      case 'codeBlock':
-        parts.push(`<pre><code>${escapeHtml(inlineToPlain(b.content))}</code></pre>`);
-        break;
-      case 'divider':
-        parts.push('<hr class="scene-break"/>');
-        break;
-      default:
-        if (inner) parts.push(`<p>${inner}</p>`);
+      const content = b.type === 'checkListItem' ? `${b.props?.checked ? '☑' : '☐'} ${inner}` : inner;
+      listItems.push(`<li>${content}</li>`);
+    } else {
+      flushList();
+      switch (b.type) {
+        case 'heading': {
+          const level = Math.min(6, Math.max(2, Number(b.props?.level ?? 2)));
+          parts.push(`<h${level}>${inner}</h${level}>`);
+          break;
+        }
+        case 'quote':
+          parts.push(`<blockquote><p>${inner}</p></blockquote>`);
+          break;
+        case 'codeBlock':
+          parts.push(`<pre><code>${escapeHtml(inlineToPlain(b.content))}</code></pre>`);
+          break;
+        case 'divider':
+          parts.push('<hr class="scene-break"/>');
+          break;
+        default:
+          if (inner) parts.push(`<p>${inner}</p>`);
+      }
     }
-    if (b.children && b.children.length) parts.push(docToXhtml(b.children));
+    if (b.children && b.children.length) {
+      flushList();
+      parts.push(docToXhtml(b.children));
+    }
   }
+  flushList();
   return parts.join('\n');
 }

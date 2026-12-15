@@ -3,13 +3,19 @@ import { existsSync, mkdirSync, readdirSync, statSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { nowMs } from '@bookwriter/shared';
 import initSql from './migrations/0000_init.sql' with { type: 'text' };
+import embeddingDimSql from './migrations/0001_embedding_dim_auto.sql' with { type: 'text' };
+import timelineSourceKindSql from './migrations/0002_timeline_source_kind.sql' with { type: 'text' };
 
 export interface Migration {
   version: string;
   sql: string;
 }
 
-export const MIGRATIONS: Migration[] = [{ version: '0000_init', sql: initSql }];
+export const MIGRATIONS: Migration[] = [
+  { version: '0000_init', sql: initSql },
+  { version: '0001_embedding_dim_auto', sql: embeddingDimSql },
+  { version: '0002_timeline_source_kind', sql: timelineSourceKindSql },
+];
 
 export class Db {
   raw: Database;

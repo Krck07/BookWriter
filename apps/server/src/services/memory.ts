@@ -110,7 +110,7 @@ function ruleMentions(blocks: Array<{ id: string; text: string }>, roster: any[]
     } else {
       // Ambiguous alias shared by multiple entities → pending suggestion for the first, low confidence.
       const entityId = [...m.entityIds][0];
-      out.push({ blockId: m.blockId, startOffset: m.start, endOffset: m.end, mentionText: m.text, entityId, confidence: 1.0, method: 'alias_rule', status: 'auto' });
+      out.push({ blockId: m.blockId, startOffset: m.start, endOffset: m.end, mentionText: m.text, entityId, confidence: 0.5, method: 'alias_rule', status: 'pending' });
     }
   }
   return out;
@@ -713,9 +713,24 @@ export class MemoryService {
           dropped.push({ reason: `Conflicting update/delete for ${c.targetKind} ${c.targetId}` });
           return;
         }
+        const isObj = (v: unknown): v is Record<string, any> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
         if (c.targetKind === 'entity') {
-          const mergedAfter = { ...prev.before, ...c.after, details: { ...(prev.before?.details ?? {}), ...(c.after?.details ?? {}) } };
+          // Merge on top of the *previous proposal* (not the baseline), so a later duplicate update
+          // cannot revert fields proposed by the earlier one.
+          const prevDetails = isObj((prev.after as any)?.details) ? ((prev.after as any).details as Record<string, any>) : {};
+          const nextDetails = isObj((c.after as any)?.details) ? ((c.after as any).details as Record<string, any>) : {};
+          const mergedAfter = {
+            ...(isObj(prev.before) ? prev.before : {}),
+            ...(isObj(prev.after) ? prev.after : {}),
+            ...(isObj(c.after) ? c.after : {}),
+            details: { ...prevDetails, ...nextDetails },
+          };
           prev.after = mergedAfter;
+          prev.rationale = c.rationale || prev.rationale;
+          return;
+        }
+        if (isObj(prev.after) && isObj(c.after)) {
+          prev.after = { ...prev.after, ...c.after };
           prev.rationale = c.rationale || prev.rationale;
           return;
         }
@@ -1168,6 +1183,9 @@ export class MemoryService {
     if (!block) throw new AppError('validation_failed', 'Block not found in active revision');
     if (input.startOffset < 0 || input.endOffset > block.text.length || input.endOffset <= input.startOffset) {
       throw new AppError('validation_failed', 'Mention offsets are outside the block text');
+    }
+    if (block.text.slice(input.startOffset, input.endOffset) !== input.mentionText) {
+      throw new AppError('validation_failed', 'Mention text does not match the selected span in the block');
     }
     const entities = this.ctx.services.world.canonEntitiesAt(chapter.branch_id, Number.MAX_SAFE_INTEGER);
     const entity = entities.find((e: any) => e.id === input.entityId);

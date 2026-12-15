@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { AppError, nowMs, uuidv7 } from '@bookwriter/shared';
 import { hashRecordOrAbsent } from '@bookwriter/core';
-import { createTestEnv, configureMockProfiles, waitForRun, waitForJob, sleep } from '../test-helpers';
+import { createTestEnv, configureMockProfiles, waitForRun, sleep } from '../test-helpers';
 import type { TestEnv } from '../test-helpers';
 
 async function createBookApi(env: TestEnv, title = 'Ashen Reach') {

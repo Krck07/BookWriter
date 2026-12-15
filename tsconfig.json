@@ -4,5 +4,5 @@
     "types": ["bun"],
     "noEmit": true
   },
-  "include": ["packages/*/src", "apps/*/src", "scripts/*.ts"]
+  "include": ["packages/*/src", "apps/*/src", "scripts/*.ts", "e2e", "playwright.config.ts", "apps/*/vite.config.ts"]
 }

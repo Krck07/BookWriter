@@ -24,7 +24,7 @@ import type { ModelCapability, ModelProfileRow } from '../providers/gateway';
 import type { AppContext } from '../context';
 import type { Db } from '../db';
 import type { RankedCandidate } from './retrieval';
-import { parseJson, headPosition } from './util';
+import { parseJson, headPosition, nowPosition } from './util';
 import type { RevisionChunkRow } from './chunks';
 import { ensureRevisionChunks } from './chunks';
 
@@ -156,7 +156,7 @@ function matchEntities(entities: any[], text: string): any[] {
     const names = [e.name, ...(e.aliases ?? [])].filter((n: string) => n && n.length >= 3);
     for (const n of names) {
       const escaped = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i').test(lower) || lower.includes(n.toLowerCase())) {
+      if (new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i').test(lower)) {
         matched.push(e);
         break;
       }
@@ -182,13 +182,6 @@ export class ContextBuilder {
 
   private db(): Db {
     return this.ctx.db;
-  }
-
-  private getBook(bookId: string) {
-    const b = this.db().get<any>('SELECT * FROM books WHERE id = ?', [bookId]);
-    if (!b) throw new AppError('not_found', 'Book not found');
-    const branch = this.db().get<any>('SELECT * FROM branches WHERE id = ? AND book_id = ?', [this.db().get<any>('SELECT id FROM branches WHERE book_id = ? LIMIT 1', [bookId])?.id ?? '', bookId]);
-    return b;
   }
 
   async build(opts: BuildContextOptions): Promise<BuiltContext> {
@@ -233,8 +226,9 @@ export class ContextBuilder {
     }
 
     if (task === 'world_seed') cutoff = null;
-    else if (task === 'world_assist') cutoff = head;
-    else if (task === 'book_premise' || task === 'ending_ideas' || task === 'arc_outline') cutoff = head;
+    // World/planning tasks use the "current" view: base edits at 0 before chapters exist, else head + 1
+    // (so manual world edits made after chapters exist are visible to book premise/ending/arc generation).
+    else if (task === 'world_assist' || task === 'book_premise' || task === 'ending_ideas' || task === 'arc_outline') cutoff = nowPosition(db, opts.branchId);
     else if (opts.cutoff !== undefined && opts.cutoff !== null) cutoff = opts.cutoff;
     else if (chapter) cutoff = Math.max(0, chapter.order_index - 1);
     else cutoff = Math.max(0, head - 1);
@@ -479,7 +473,7 @@ export class ContextBuilder {
       const mid = ret.candidates.filter((c: RankedCandidate) => c.band === 'mid');
       const low = ret.candidates.filter((c: RankedCandidate) => c.band === 'low');
       const topK = this.ctx.services.settings.getRetrievalSettings(opts.bookId).topK;
-      const rs = addSlot('retrieved_evidence', 30, false, Math.min(Math.floor(usable * 0.25), Math.max(200, Math.floor(usable * 0.25))));
+      const rs = addSlot('retrieved_evidence', 30, false, Math.max(200, Math.floor(usable * 0.25)));
       for (const c of high.slice(0, topK)) {
         addItem(rs, {
           kind: c.kind,
@@ -621,7 +615,7 @@ export class ContextBuilder {
         if (cast.length) addItem(s, { kind: 'world_cast', id: 'cast', title: 'Main cast & places', text: cast.map(entityBriefText).join('\n'), reason: 'world_cast' });
         addOpenThreadsSlot(cutoff ?? 0);
         promptData.premise = bookPremise;
-        promptData.genre = listGenre(book, allCanonEntities);
+        promptData.genre = styleGuide.genre ?? '';
         taskInput.worldSummary = this.ctx.services.world.getProfileAt(opts.branchId, cutoff ?? head)?.summary ?? '';
         taskInput.genre = this.ctx.services.world.getProfileAt(opts.branchId, cutoff ?? head)?.genre ?? '';
         taskInput.tone = this.ctx.services.world.getProfileAt(opts.branchId, cutoff ?? head)?.tone ?? '';
@@ -759,6 +753,12 @@ export class ContextBuilder {
         addPreviousSummaryAndTail(prev, false);
         if (prev?.active_revision_id) excludeOwnerKeys.add(`revision_memory:${prev.active_revision_id}`);
         await addSummariesSlot(Math.max(0, chapter.order_index - 2), new Set(prev?.active_revision_id ? [prev.active_revision_id] : []));
+        const prevTail = (() => {
+          if (!prev?.active_revision_id) return '';
+          const prevRev = db.get<any>('SELECT plain_text FROM content_revisions WHERE id = ?', [prev.active_revision_id]);
+          const plain = prevRev?.plain_text ?? '';
+          return plain.trim() ? lastTailByTokens(plain, 700) : '';
+        })();
         const steer = String(opts.steerNote ?? extra.steerNote ?? '');
         const matched = addExplicitEntitiesSlot(`${chapter.premise} ${beats.map((b) => b.text).join(' ')} ${steer}`, allCanonEntities);
         addOpenThreadsSlot(chapter.order_index - 1);
@@ -777,7 +777,7 @@ export class ContextBuilder {
         taskInput.targetWords = effectiveTargetWords ?? 2500;
         taskInput.steerNote = steer;
         taskInput.characterNames = characterNames.length ? characterNames : fallbackNames;
-        taskInput.previousTail = prev ? getPrevChapter(chapter.order_index - 1)?.active_revision_id : '';
+        taskInput.previousTail = prevTail;
         break;
       }
       case 'chapter_chat_edit': {
@@ -856,7 +856,9 @@ export class ContextBuilder {
       }
       case 'chapter_summary': {
         if (!chapter) throw new AppError('validation_failed', 'chapter_summary requires chapterId');
-        const activeRevisionId = chapter.active_revision_id ?? extra.revisionId;
+        // A pinned revision from the job payload takes precedence: the job's results are stored under
+        // that revision id, so the text sent to the model must be that revision (not whatever is active now).
+        const activeRevisionId = (extra.revisionId as string | undefined) ?? chapter.active_revision_id;
         const chunks: RevisionChunkRow[] = activeRevisionId ? ensureRevisionChunks(db, activeRevisionId) : [];
         const text = chunks.map((c) => `[chunkId=${c.id}]\n${c.text}`).join('\n\n');
         const cs = addSlot('chapter_text', 90, true);
@@ -878,7 +880,7 @@ export class ContextBuilder {
       }
       case 'canon_extraction': {
         if (!chapter) throw new AppError('validation_failed', 'canon_extraction requires chapterId');
-        const activeRevisionId: string | null = chapter.active_revision_id ?? extra.revisionId ?? null;
+        const activeRevisionId: string | null = (extra.revisionId as string | undefined) ?? chapter.active_revision_id ?? null;
         const rev = activeRevisionId ? db.get<any>('SELECT * FROM content_revisions WHERE id = ?', [activeRevisionId]) : null;
         const doc: Doc = rev ? parseJson(rev.doc_json, []) : [];
         const blocks = blockTextsFromDoc(doc).map((b) => ({ id: b.id, text: b.text }));
@@ -955,7 +957,6 @@ export class ContextBuilder {
       });
     }
     const manifestSlots = allocation.slots.map((r) => {
-      const orig = slots.find((s) => s.slot === r.slot)!;
       const items = r.items.map((it: any) => manifestItem(it, it.tokens));
       const dropped = [...r.dropped.map((d: any) => manifestDropped(d, d.band === 'low'))];
       return {
@@ -1040,6 +1041,3 @@ function mergeUsage(a: Usage, b: Usage): Usage {
   return out;
 }
 
-function listGenre(book: any, entities: any[]): string {
-  return book.genre ?? '';
-}

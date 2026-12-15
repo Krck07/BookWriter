@@ -156,7 +156,13 @@ export async function waitForIdle(ctx: AppContext, timeoutMs = 15000) {
 }
 
 export async function waitForJob(ctx: AppContext, jobId: string, timeoutMs = 10000) {
-  return waitForRun(ctx, ctx.db.get<any>('SELECT id FROM generation_runs WHERE job_id = ? ORDER BY created_at ASC LIMIT 1', [jobId])?.id ?? '', timeoutMs);
+  return waitFor(() => {
+    const runId = ctx.db.get<any>('SELECT id FROM generation_runs WHERE job_id = ? ORDER BY created_at ASC LIMIT 1', [jobId])?.id;
+    if (!runId) return null;
+    const run = ctx.jobs.getRun(runId);
+    if (run && ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)) return run;
+    return null;
+  }, { timeoutMs, label: `job ${jobId}` });
 }
 
 export async function createCanonBook(
@@ -188,11 +194,4 @@ export async function createCanonBook(
 
 function expectStatus(actual: string | number, expected: string | number) {
   if (actual !== expected) throw new Error(`Expected status ${expected}, got ${actual}`);
-}
-
-export async function createBookWithCanon(ctx: AppContext, env?: { api?: TestEnv['api'] }, title = 'Test Book') {
-  // Uses services directly for speed unless api provided; creates book, seed/staging via direct manual world, commits.
-  const book = ctx.services.books.createBook({ title, authorName: 'Test Author' });
-  const branchId = book.branches[0].id;
-  return { book, bookId: book.id, branchId };
 }

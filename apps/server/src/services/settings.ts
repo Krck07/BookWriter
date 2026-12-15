@@ -138,18 +138,18 @@ export class SettingsService {
 
   validateProviderConfigured(provider: ProviderId, model?: string): void {
     if (!PROVIDER_IDS.includes(provider)) throw new AppError('validation_failed', `Unknown provider "${provider}"`);
-    if (provider === 'mock') {
-      if (!this.ctx.allowMock) throw new AppError('not_configured', 'Mock provider is only available in development/test builds');
-      return;
+    if (provider === 'mock' && !this.ctx.allowMock) {
+      throw new AppError('not_configured', 'Mock provider is only available in development/test builds');
     }
     if (provider === 'openrouter') {
       const info = this.ctx.secrets.info('openrouterApiKey');
       if (!info.configured) {
         throw new AppError('not_configured', 'Configure an OpenRouter API key before selecting OpenRouter models.');
       }
-      if (!model) throw new AppError('validation_failed', 'Model is required for OpenRouter profiles');
     }
-    if (provider === 'ollama' && !model) throw new AppError('validation_failed', 'Model is required for Ollama profiles');
+    if (!model || !String(model).trim()) {
+      throw new AppError('validation_failed', `Model is required for ${provider} profiles`);
+    }
   }
 
   putModelProfiles(profiles: Array<any>): any[] {
@@ -220,20 +220,25 @@ export class SettingsService {
   setBookEmbedding(bookId: string, def: { provider: ProviderId; model: string; dim?: number }): { reembedRequired: boolean; previousModel: string | null } {
     this.validateEmbeddingSetting(def);
     const existing = this.db().get<any>('SELECT * FROM book_embedding_settings WHERE book_id = ?', [bookId]);
-    const dim = def.dim && def.dim > 0 ? def.dim : existing?.dim && existing.provider === def.provider && existing.model === def.model ? existing.dim : 0;
+    const sameTarget = Boolean(existing && existing.provider === def.provider && existing.model === def.model);
+    // dim = 0 means "not pinned yet": auto-detect and pin on the first successful embed.
+    // Keep an existing explicit dim only when the provider/model are unchanged; a model switch
+    // must not inherit the previous model's dimension.
+    const explicitDim = def.dim && def.dim > 0 ? def.dim : 0;
+    const nextDim = explicitDim > 0 ? explicitDim : sameTarget ? existing!.dim : 0;
     if (!existing) {
       this.db().run('INSERT INTO book_embedding_settings (book_id, provider, model, dim, updated_at) VALUES (?, ?, ?, ?, ?)', [
         bookId,
         def.provider,
         def.model,
-        Math.max(1, dim || 1),
+        nextDim,
         nowMs(),
       ]);
     } else {
       this.db().run('UPDATE book_embedding_settings SET provider = ?, model = ?, dim = ?, updated_at = ? WHERE book_id = ?', [
         def.provider,
         def.model,
-        dim > 0 ? dim : existing.dim,
+        nextDim,
         nowMs(),
         bookId,
       ]);

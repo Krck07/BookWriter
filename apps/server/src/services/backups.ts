@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { AppError, nowMs } from '@bookwriter/shared';
@@ -58,24 +58,29 @@ export class BackupService {
       throw new AppError('validation_failed', `Backup failed integrity check: ${e instanceof Error ? e.message : String(e)}`);
     }
     // Safety backup of the current DB before restoring.
-    let safetyPath: string;
-    try {
-      safetyPath = backupDatabase(db, dir, 'library-pre-restore');
-    } catch {
-      safetyPath = backupDatabase(db, dir, 'library-pre-restore');
-    }
+    const safetyPath = backupDatabase(db, dir, 'library-pre-restore');
     const safetyName = safetyPath.split(/[\\/]/).pop()!;
     const dbPath = join(this.ctx.library.root, 'library.db');
-    // Close DB, replace file, remove WAL/SHM, reopen.
+    const tmpPath = `${dbPath}.restore-tmp`;
+    // Close DB, replace file atomically (copy to temp then rename), remove WAL/SHM, reopen.
     db.close();
-    for (const suffix of ['-wal', '-shm']) {
+    try {
+      copyFileSync(src, tmpPath);
+      for (const suffix of ['-wal', '-shm']) {
+        try {
+          rmSync(`${dbPath}${suffix}`, { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+      renameSync(tmpPath, dbPath);
+    } finally {
       try {
-        rmSync(`${dbPath}${suffix}`, { force: true });
+        rmSync(tmpPath, { force: true });
       } catch {
         /* ignore */
       }
     }
-    copyFileSync(src, dbPath);
     const reopened = openLibraryDb(this.ctx.library.root);
     this.ctx.swapDb(reopened.db);
     return { restored: backupName, safetyBackup: safetyName };

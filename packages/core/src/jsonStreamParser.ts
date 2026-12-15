@@ -11,34 +11,48 @@ export interface ExtractedArrayItem {
   value: unknown;
 }
 
-function findKeyArrayStart(raw: string, key: string): number {
-  // Find "key" followed by optional whitespace and ':' then '['.
-  const needle = JSON.stringify(key);
-  let from = 0;
-  while (true) {
-    const at = raw.indexOf(needle, from);
-    if (at < 0) return -1;
-    let i = at + needle.length;
-    // Ensure the quote is not inside a string value: approximate by checking previous non-space char is { or ,
-    let p = at - 1;
-    while (p >= 0 && /\s/.test(raw[p])) p--;
-    if (p >= 0 && raw[p] !== '{' && raw[p] !== ',') {
-      from = at + 1;
+/**
+ * Finds the first non-whitespace character of the value for a TOP-LEVEL object key (depth 1).
+ * Depth-aware so nested keys with the same name (e.g. inside a change's `after` payload) are ignored.
+ */
+function findTopLevelValueStart(raw: string, key: string): number {
+  let depth = 0;
+  let inStr = false;
+  let strStart = -1;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (inStr) {
+      if (c === '\\') {
+        i++;
+        continue;
+      }
+      if (c === '"') {
+        inStr = false;
+        if (depth === 1 && strStart >= 0 && raw.slice(strStart, i) === key) {
+          let j = skipWs(raw, i + 1);
+          if (raw[j] === ':') {
+            j = skipWs(raw, j + 1);
+            return j < raw.length ? j : -1;
+          }
+        }
+      }
       continue;
     }
-    while (i < raw.length && /\s/.test(raw[i])) i++;
-    if (raw[i] !== ':') {
-      from = at + 1;
+    if (c === '"') {
+      inStr = true;
+      strStart = i + 1;
       continue;
     }
-    i++;
-    while (i < raw.length && /\s/.test(raw[i])) i++;
-    if (raw[i] !== '[') {
-      from = at + 1;
-      continue;
-    }
-    return i + 1; // position after '['
+    if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') depth--;
   }
+  return -1;
+}
+
+function findKeyArrayStart(raw: string, key: string): number {
+  const start = findTopLevelValueStart(raw, key);
+  if (start < 0 || raw[start] !== '[') return -1;
+  return start + 1; // position after '['
 }
 
 function skipWs(raw: string, i: number): number {
@@ -141,30 +155,9 @@ export interface PartialStringField {
 
 /** Extracts the current value of a top-level string property (even if incomplete). */
 export function extractStringField(raw: string, key: string): PartialStringField {
-  const needle = JSON.stringify(key);
-  let from = 0;
-  let pos = -1;
-  while (true) {
-    const at = raw.indexOf(needle, from);
-    if (at < 0) break;
-    let p = at - 1;
-    while (p >= 0 && /\s/.test(raw[p])) p--;
-    let i = at + needle.length;
-    while (i < raw.length && /\s/.test(raw[i])) i++;
-    if (raw[i] !== ':') {
-      from = at + 1;
-      continue;
-    }
-    i++;
-    while (i < raw.length && /\s/.test(raw[i])) i++;
-    if (raw[i] !== '"') {
-      from = at + 1;
-      continue;
-    }
-    pos = i;
-    break;
-  }
-  if (pos < 0) return { value: '', complete: false, found: false };
+  const start = findTopLevelValueStart(raw, key);
+  if (start < 0 || raw[start] !== '"') return { value: '', complete: false, found: false };
+  const pos = start;
   let j = pos + 1;
   let out = '';
   while (j < raw.length) {

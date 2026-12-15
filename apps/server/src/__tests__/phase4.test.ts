@@ -352,13 +352,12 @@ describe('Phase 4 — images, scene inserts, covers, export integration', () => 
       const files = unzipSync(bytes);
       const opf = strFromU8(files['OEBPS/content.opf']);
       expect(opf).toContain('properties="cover-image"');
-      expect(opf).toContain('images/cover.svg');
+      // EPUB covers must be raster (the SVG typography overlay is only composed into PDF exports).
+      expect(opf).toContain('images/cover.png');
+      expect(opf).toContain('media-type="image/png"');
+      expect(opf).not.toContain('cover.svg');
       expect(files['OEBPS/cover.xhtml']).toBeDefined();
-      expect(files['OEBPS/images/cover.svg']).toBeDefined();
-      const coverSvgText = strFromU8(files['OEBPS/images/cover.svg']);
-      expect(coverSvgText).toContain('>Illustrated<');
-      expect(coverSvgText).toContain('>Book<');
-      expect(coverSvgText).toContain('Test Author');
+      expect(files['OEBPS/images/cover.png']).toBeDefined();
       const chXhtml = strFromU8(files['OEBPS/chapters/ch1.xhtml']);
       expect(chXhtml).toContain('scene-image');
       expect(chXhtml).toContain(`../images/${imgId}.png`);

@@ -481,8 +481,7 @@ function buildDraft(input: Record<string, any>): string {
   while (wordCount < targetWords * 0.92) {
     if (beatIdx < beatTexts.length) {
       const beat = beatTexts[beatIdx++];
-      const intro = beat.split(':')[0] && beat.includes(':') ? '' : '';
-      const p = `${intro}${beat} ${pick(ACTIONS, beatIdx + 2)} ${pick(SENSORY, beatIdx + 3)} ${hero} let the moment settle before deciding what to do next.`;
+      const p = `${beat} ${pick(ACTIONS, beatIdx + 2)} ${pick(SENSORY, beatIdx + 3)} ${hero} let the moment settle before deciding what to do next.`;
       paragraphs.push(p);
       wordCount += p.split(/\s+/).length;
     } else if (dialogIdx < dialogueTemplates.length) {

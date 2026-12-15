@@ -215,24 +215,22 @@ function wrapRuns(runs: Run[], maxWidth: number, fontSize: number, base: 'serif'
     const word = trailingSpace ? raw.slice(0, -1) : raw;
     const wordW = measureText(word, fontSize);
     const spaceW = trailingSpace ? measureText(' ', fontSize) : 0;
-    if (cur.length > 0 && curWidth + wordW > maxWidth) {
-      flush();
-      if (wordW > maxWidth) {
-        // Break very long word by characters.
-        let chunk = '';
-        for (const ch of word) {
-          if (measureText(chunk + ch, fontSize) > maxWidth && chunk) {
-            pushPiece(chunk, tok.run);
-            flush();
-            chunk = ch;
-          } else chunk += ch;
-        }
-        if (chunk) {
-          pushPiece(chunk + (trailingSpace ? ' ' : ''), tok.run);
-          curWidth += measureText(chunk, fontSize) + spaceW;
-        }
-        continue;
+    if (cur.length > 0 && curWidth + wordW > maxWidth) flush();
+    if (wordW > maxWidth) {
+      // Break very long word by characters (including when it is the first word on a line).
+      let chunk = '';
+      for (const ch of word) {
+        if (measureText(chunk + ch, fontSize) > maxWidth && chunk) {
+          pushPiece(chunk, tok.run);
+          flush();
+          chunk = ch;
+        } else chunk += ch;
       }
+      if (chunk) {
+        pushPiece(chunk + (trailingSpace ? ' ' : ''), tok.run);
+        curWidth += measureText(chunk, fontSize) + spaceW;
+      }
+      continue;
     }
     pushPiece(raw, tok.run);
     curWidth += wordW + spaceW;
@@ -391,7 +389,7 @@ function blockRuns(block: DocBlock): Run[] {
   return inlineRuns(block.content);
 }
 
-export function buildPdf(input: PdfBookInput): Uint8Array {
+export function buildPdf(input: PdfBookInput, opts: { warnings?: string[] } = {}): Uint8Array {
   const L = new PdfLayout(input.pageSize ?? '6x9');
   L.headerText = input.title || 'Untitled Book';
   const W = L.width;
@@ -468,7 +466,7 @@ export function buildPdf(input: PdfBookInput): Uint8Array {
   }
 
   // ---------- Chapters ----------
-  const warnings: string[] = [];
+  const warnings: string[] = opts.warnings ?? [];
   let bodyPageIndex = 0;
   input.chapters.forEach((chapter, chIdx) => {
     let page = L.newPage();
@@ -690,10 +688,6 @@ export function buildPdf(input: PdfBookInput): Uint8Array {
   }
   push(`trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R /Info ${infoId} 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`);
   return concat(chunks);
-}
-
-export function pdfWarnings(_last?: string[]): string[] {
-  return _last ?? [];
 }
 
 function ascii(text: string): Uint8Array {

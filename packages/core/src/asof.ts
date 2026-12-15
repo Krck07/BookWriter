@@ -61,30 +61,38 @@ export function pickEffectiveVersion<T extends { effectivePos: number; versionNo
   return best;
 }
 
-export function isEntityPresentAt<T extends EntityVersionLike>(versions: T[], cutoff: number, entityId?: string): T | null {
-  const pool = entityId !== undefined ? versions.filter((v) => v.entityId === entityId) : versions;
-  if (entityId !== undefined) {
-    const v = pickEffectiveVersion(pool, cutoff);
+export function isEntityPresentAt<T extends EntityVersionLike>(versions: T[], cutoff: number, entityId: string): T | null;
+export function isEntityPresentAt<T extends EntityVersionLike>(versions: T[], cutoff: number): T[];
+export function isEntityPresentAt<T extends EntityVersionLike>(versions: T[], cutoff: number, entityId?: string): T | T[] | null {
+  // Proposed (staged) versions must never shadow the live canon version, so filter them out
+  // before picking the winning version (mirrors the production SQL `v.status != 'proposed'`).
+  const pick = (arr: T[]): T | null => {
+    const v = pickEffectiveVersion(arr.filter((x) => x.status !== 'proposed'), cutoff);
     return v && v.status === 'canon' ? v : null;
+  };
+  if (entityId !== undefined) {
+    return pick(versions.filter((v) => v.entityId === entityId));
   }
   // Bulk: group by entity id.
   const groups = new Map<string, T[]>();
-  for (const v of pool) {
+  for (const v of versions) {
+    if (v.status === 'proposed') continue;
     const arr = groups.get(v.entityId) ?? [];
     arr.push(v);
     groups.set(v.entityId, arr);
   }
   const present: T[] = [];
   for (const arr of groups.values()) {
-    const v = pickEffectiveVersion(arr, cutoff);
-    if (v && v.status === 'canon') present.push(v);
+    const v = pick(arr);
+    if (v) present.push(v);
   }
-  return present as unknown as T | null;
+  return present;
 }
 
 export function resolveEffectiveEntities<T extends EntityVersionLike>(versions: T[], cutoff: number): T[] {
   const groups = new Map<string, T[]>();
   for (const v of versions) {
+    if (v.status === 'proposed') continue;
     const arr = groups.get(v.entityId) ?? [];
     arr.push(v);
     groups.set(v.entityId, arr);

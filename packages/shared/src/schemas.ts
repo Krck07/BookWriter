@@ -69,12 +69,16 @@ export const DocSchema = z
   .array(DocBlockSchema)
   .superRefine((blocks, ctx) => {
     const seen = new Set<string>();
-    for (const b of blocks) {
-      if (seen.has(b.id)) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Duplicate block id: ${b.id}` });
+    const walk = (list: DocBlock[]) => {
+      for (const b of list) {
+        if (seen.has(b.id)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Duplicate block id: ${b.id}` });
+        }
+        seen.add(b.id);
+        if (b.children?.length) walk(b.children);
       }
-      seen.add(b.id);
-    }
+    };
+    walk(blocks);
   });
 export type Doc = DocBlock[];
 

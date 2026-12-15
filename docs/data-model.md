@@ -56,8 +56,9 @@ A missing row = task not configured; UI blocks run and directs to Settings. `moc
 - `book_id TEXT PK FK books(id) ON DELETE CASCADE`
 - `provider TEXT NOT NULL CHECK (provider IN ('ollama','openrouter','mock'))`
 - `model TEXT NOT NULL`
-- `dim INTEGER NOT NULL CHECK (dim > 0)`
+- `dim INTEGER NOT NULL DEFAULT 0 CHECK (dim >= 0)` (`0` = dimension not pinned yet; auto-detected and pinned from the first successful embed; switching provider/model without an explicit dim resets to `0`)
 - `updated_at INTEGER NOT NULL`
+- Migration `0001_embedding_dim_auto` relaxed the original `dim > 0` check to allow `0`.
 
 **`context_pins`** — user control over context assembly (applies to active branch unless noted)
 - `id TEXT PK`
@@ -219,8 +220,9 @@ Bulk: `ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY effective_pos DESC, ve
 - `participants_json TEXT NOT NULL DEFAULT '[]'` (entity IDs)
 - `details_json TEXT NOT NULL DEFAULT '{}'`
 - `deleted_pos INTEGER NULL CHECK (deleted_pos IS NULL OR deleted_pos >= position)`
-- `source_kind TEXT NOT NULL CHECK (source_kind IN ('ai_chapter_change','manual','fork_baseline','world_commit'))`
+- `source_kind TEXT NOT NULL CHECK (source_kind IN ('ai_chapter_change','ai_world_assist','manual','fork_baseline','world_commit'))`
 - `change_id TEXT NULL`, `created_at INTEGER NOT NULL`, `updated_at INTEGER NOT NULL`
+- Migration `0002_timeline_source_kind` added `ai_world_assist` to the check so AI world-assist proposals keep true provenance.
 - `PK (branch_id, id)`
 - `IDX (branch_id, position)`; `IDX (branch_id, chapter_id)`
 - **As-of cutoff `k`:** `position <= k AND (deleted_pos IS NULL OR deleted_pos > k)`. Updates are modeled as soft-delete old + add replacement at the same position. Fork copies events with `position <= k` (including those soft-deleted ≤ k for historical as-of) and excludes events at positions > k.
@@ -428,7 +430,7 @@ Status transitions: per-change decisions update to `partially_accepted` while mi
 - `owner_id TEXT NOT NULL`
 - `model TEXT NOT NULL`
 - `dim INTEGER NOT NULL CHECK (dim > 0)`
-- `content_hash TEXT NOT NULL` (hash of embedded text)
+- `content_hash TEXT NOT NULL` (provider-scoped hash of the embedded text: `sha256(provider + '\n' + model + '\n' + text)`, so vectors are never reused across different providers that share a model name)
 - `vector BLOB NOT NULL` (Float32 little-endian, length `dim * 4`)
 - `created_at INTEGER NOT NULL`
 - `UQ (owner_kind, owner_id, model, COALESCE(branch_id, ''))` expression unique index

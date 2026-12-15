@@ -545,7 +545,12 @@ export function World({ bookId, branchId }: { bookId: string; branchId: string }
 
   const seedRun = useRunStream(seedRunId, {
     onTerminal: (st: RunState) => {
-      if (st.terminal && st.result) {
+      if (!st.terminal) return;
+      if (st.error) {
+        toast(st.error.message || 'World seed failed', 'error');
+        return;
+      }
+      if (st.result) {
         void qc.invalidateQueries({ queryKey: ['world', bookId, branchId] });
         void qc.invalidateQueries({ queryKey: ['inbox'] });
         void qc.invalidateQueries({ queryKey: ['books'] });
@@ -618,9 +623,12 @@ export function World({ bookId, branchId }: { bookId: string; branchId: string }
     }
   };
 
+  const assistBusy = assistRun.status === 'streaming' || assistRun.status === 'connecting';
+  const assistSendingRef = useRef(false);
   const sendAssist = async () => {
     const message = assistMessage.trim();
-    if (!message) return;
+    if (!message || assistBusy || assistSendingRef.current) return;
+    assistSendingRef.current = true;
     setAssistError(null);
     try {
       const res = await api('POST', `${base}/world/assist`, {
@@ -633,6 +641,8 @@ export function World({ bookId, branchId }: { bookId: string; branchId: string }
       setAssistRunId(res.runId);
     } catch (e) {
       setAssistError(e);
+    } finally {
+      assistSendingRef.current = false;
     }
   };
 
@@ -736,7 +746,7 @@ export function World({ bookId, branchId }: { bookId: string; branchId: string }
         </div>
       </div>
 
-      {seedRunId && (seedRun.status !== 'terminal' || seedRun.result) && (
+      {seedRunId && (seedRun.status !== 'terminal' || seedRun.result || seedRun.error) && (
         <div className="card card-pad" style={{ marginBottom: 14 }}>
           <div className="row-between">
             <h3>Generating world draft</h3>
@@ -1060,11 +1070,11 @@ export function World({ bookId, branchId }: { bookId: string; branchId: string }
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
-                      void sendAssist();
+                      if (!assistBusy) void sendAssist();
                     }
                   }}
                 />
-                <button className="btn btn-primary" onClick={() => void sendAssist()} disabled={!assistMessage.trim() || assistRun.status === 'streaming' || assistRun.status === 'connecting'}>Send</button>
+                <button className="btn btn-primary" onClick={() => void sendAssist()} disabled={!assistMessage.trim() || assistBusy}>Send</button>
               </div>
             </div>
           )}

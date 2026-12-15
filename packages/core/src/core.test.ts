@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+﻿import { describe, expect, test } from 'bun:test';
 import { unzipSync, strFromU8 } from 'fflate';
 import {
   applyEditProposalDoc,
@@ -44,8 +44,12 @@ import {
   enforceImageConstraints,
   decodePng,
   decodedPngToRgb,
+  chunkText,
+  docToXhtml,
+  escapeHtml,
+  inlineToHtml,
 } from './index';
-import type { Doc } from '@bookwriter/shared';
+import { DocSchema, type Doc } from '@bookwriter/shared';
 
 describe('hash', () => {
   test('sha256 known vectors', () => {
@@ -150,7 +154,7 @@ describe('json stream parser', () => {
   test('extracts completed array items progressively across arbitrary chunk splits', () => {
     const json = JSON.stringify({
       reply: 'Here is a new hero',
-      ideas: [{ text: 'Idea one' }, { text: 'Idea two — with unicode "quotes"' }],
+      ideas: [{ text: 'Idea one' }, { text: 'Idea two â€” with unicode "quotes"' }],
       nested: { list: [1, 2, 3] },
     });
     let raw = '';
@@ -164,7 +168,7 @@ describe('json stream parser', () => {
     };
     for (let i = 0; i < 200; i++) step(3);
     step(50);
-    expect(emitted).toEqual(['Idea one', 'Idea two — with unicode "quotes"']);
+    expect(emitted).toEqual(['Idea one', 'Idea two â€” with unicode "quotes"']);
     expect(extractStringField(raw, 'reply')).toEqual({ value: 'Here is a new hero', complete: true, found: true });
   });
 
@@ -419,7 +423,7 @@ describe('png, cover and PDF', () => {
       { id: 'b', type: 'paragraph', content: [{ type: 'text', text: 'After image.' }] },
       { id: 'd', type: 'divider' },
       { id: 'l', type: 'bulletListItem', content: [{ type: 'text', text: 'A bullet' }] },
-      { id: 'q', type: 'quote', content: [{ type: 'text', text: 'A quote — with unicode “quotes”.' }] },
+      { id: 'q', type: 'quote', content: [{ type: 'text', text: 'A quote â€” with unicode â€œquotesâ€.' }] },
     ];
     const pdf = buildPdf({
       title: 'The Long Road',
@@ -444,3 +448,64 @@ describe('png, cover and PDF', () => {
     expect(text).toContain('/MediaBox [0 0 432 648]');
   });
 });
+
+describe('review regressions', () => {
+  test('chunker keeps punctuation runs that start a segment or follow whitespace', () => {
+    const leading = '...and then there was light. ' + 'word '.repeat(400);
+    const parts = chunkText(leading, 450);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts[0].startsWith('...and then there was light.')).toBe(true);
+    const mid = 'A first sentence. ' + 'alpha '.repeat(500) + '\n...Or was it? ' + 'beta '.repeat(100);
+    expect(chunkText(mid, 450).join('\n')).toContain('...Or was it?');
+  });
+
+  test('as-of entity resolution ignores proposed versions when picking the canon version', () => {
+    const versions = [
+      { entityId: 'e1', id: 'v1', versionNo: 1, effectivePos: 2, status: 'canon' },
+      { entityId: 'e1', id: 'v2', versionNo: 2, effectivePos: 4, status: 'proposed' },
+    ];
+    expect(resolveEffectiveEntities(versions, 3).map((v) => v.id)).toEqual(['v1']);
+    expect(resolveEffectiveEntities(versions, 4).map((v) => v.id)).toEqual(['v1']);
+  });
+
+  test('stream parser ignores nested keys with the same name as a top-level key', () => {
+    const raw = '{"changes":[{"after":{"reply":"WRONG"}}],"reply":"RIGHT"}';
+    expect(extractStringField(raw, 'reply')).toMatchObject({ value: 'RIGHT', complete: true, found: true });
+    const streamed = '{"changes":[{"after":{"reply":"WRONG"}}],"reply":"RIG';
+    expect(extractStringField(streamed, 'reply')).toMatchObject({ value: 'RIG', complete: false, found: true });
+    const items = extractCompletedArrayItems('{"meta":{"ideas":[{"text":"nested"}]},"ideas":[{"text":"top"}]}', ['ideas']);
+    expect(items.map((i) => (i.value as any).text)).toEqual(['top']);
+  });
+
+  test('doc XHTML groups consecutive list items, sanitizes links and strips control chars', () => {
+    const doc: Doc = [
+      { id: 'a', type: 'bulletListItem', content: [{ type: 'text', text: 'one' }] },
+      { id: 'b', type: 'bulletListItem', content: [{ type: 'text', text: 'two' }] },
+      { id: 'c', type: 'paragraph', content: [{ type: 'link', href: 'javascript:alert(1)', content: [{ type: 'text', text: 'bad' }] }] },
+    ];
+    const html = docToXhtml(doc);
+    expect(html).toContain('<ul><li>one</li><li>two</li></ul>');
+    expect(html).not.toContain('javascript:');
+    expect(html).toContain('bad');
+    expect(escapeHtml('a\u0001b\u0008c')).toBe('abc');
+    expect(inlineToHtml([{ type: 'link', href: 'https://example.com/a b', content: [{ type: 'text', text: 'ok' }] }])).toContain('href="https://example.com/a b"');
+  });
+
+  test('DocSchema rejects duplicate ids inside nested children', () => {
+    const res = DocSchema.safeParse([
+      { id: 'p', type: 'paragraph', content: [], children: [{ id: 'p', type: 'paragraph', content: [] }] },
+    ]);
+    expect(res.success).toBe(false);
+  });
+
+  test('PNG gray+alpha composites over white and JPEG header scan skips 0xFF fill bytes', () => {
+    const rgb = decodedPngToRgb({ width: 1, height: 1, channels: 2, data: new Uint8Array([0, 128]) });
+    expect(Array.from(rgb.data)).toEqual([127, 127, 127]);
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0x00, 0x02, 0x00]);
+    const info = readImageHeader(jpeg);
+    expect(info.mime).toBe('image/jpeg');
+    expect(info.height).toBe(256);
+    expect(info.width).toBe(512);
+  });
+});
+

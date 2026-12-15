@@ -359,7 +359,7 @@ export class ChangeSetService {
     const targetId = change.targetId;
 
     // Reset outcome fields; updated below.
-    try {
+    {
       if (change.targetKind === 'entity') {
         if (change.op === 'add') {
           if (!targetId) throw new AppError('validation_failed', 'Entity add is missing preallocated target ID');
@@ -415,7 +415,7 @@ export class ChangeSetService {
           db.run(
             `INSERT INTO entity_versions (branch_id, id, entity_id, version_no, effective_pos, name, aliases_json, summary, details_json, status, locked_fields_json, source_kind, change_id, origin_run_id, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [branchId, versionId, targetId, versionNo, pos, String(after.name).trim(), JSON.stringify(aliases), String(after.summary ?? ''), JSON.stringify(details), status, JSON.stringify(Array.isArray(after.lockedFields) ? after.lockedFields : lockedFields), sourceKind, change.id, set.originRunId, now],
+            [branchId, versionId, targetId, versionNo, pos, String(after.name).trim(), JSON.stringify(aliases), String(after.summary ?? ''), JSON.stringify(details), status, JSON.stringify(lockedFields), sourceKind, change.id, set.originRunId, now],
           );
           if (status === 'canon') {
             indexEntityVersionFts(db, {
@@ -439,7 +439,7 @@ export class ChangeSetService {
           db.run(
             `INSERT INTO entity_versions (branch_id, id, entity_id, version_no, effective_pos, name, aliases_json, summary, details_json, status, locked_fields_json, source_kind, change_id, origin_run_id, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [branchId, versionId, targetId, versionNo, pos, baseline.name, JSON.stringify(baseline.aliases ?? []), baseline.summary ?? '', JSON.stringify(baseline.details ?? {}), status === 'proposed' ? 'deleted' : 'deleted', JSON.stringify(baseline.lockedFields ?? []), sourceKind, change.id, set.originRunId, now],
+            [branchId, versionId, targetId, versionNo, pos, baseline.name, JSON.stringify(baseline.aliases ?? []), baseline.summary ?? '', JSON.stringify(baseline.details ?? {}), 'deleted', JSON.stringify(baseline.lockedFields ?? []), sourceKind, change.id, set.originRunId, now],
           );
           if (set.scope === 'world_draft') {
             db.run('DELETE FROM relations WHERE branch_id = ? AND canon_status = ? AND (from_entity_id = ? OR to_entity_id = ?)', [branchId, 'proposed', targetId, targetId]);
@@ -555,7 +555,7 @@ export class ChangeSetService {
           db.run(
             `INSERT INTO timeline_events (branch_id, id, chapter_id, position, title, summary, participants_json, details_json, deleted_pos, source_kind, change_id, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
-            [branchId, targetId, chapterId, effectivePos, String(after.title), String(after.summary ?? ''), JSON.stringify(after.participants ?? []), JSON.stringify(after.details ?? {}), sourceKind === 'ai_world_assist' ? 'manual' : sourceKind, change.id, now, now],
+            [branchId, targetId, chapterId, effectivePos, String(after.title), String(after.summary ?? ''), JSON.stringify(after.participants ?? []), JSON.stringify(after.details ?? {}), sourceKind, change.id, now, now],
           );
           resultingRecordId = targetId;
         } else if (change.op === 'update') {
@@ -568,7 +568,7 @@ export class ChangeSetService {
           db.run(
             `INSERT INTO timeline_events (branch_id, id, chapter_id, position, title, summary, participants_json, details_json, deleted_pos, source_kind, change_id, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
-            [branchId, newId, old.chapter_id ?? chapterId, old.position, String(after.title ?? baseline.title), String(after.summary ?? baseline.summary ?? ''), JSON.stringify(after.participants ?? baseline.participants ?? []), JSON.stringify(after.details ?? baseline.details ?? {}), sourceKind === 'ai_world_assist' ? 'manual' : sourceKind, change.id, now, now],
+            [branchId, newId, old.chapter_id ?? chapterId, old.position, String(after.title ?? baseline.title), String(after.summary ?? baseline.summary ?? ''), JSON.stringify(after.participants ?? baseline.participants ?? []), JSON.stringify(after.details ?? baseline.details ?? {}), sourceKind, change.id, now, now],
           );
           resultingRecordId = newId;
         } else {
@@ -601,9 +601,6 @@ export class ChangeSetService {
       } else {
         throw new AppError('validation_failed', `Unsupported target kind ${change.targetKind}`);
       }
-    } catch (e) {
-      if (e instanceof ConflictSignal) throw e;
-      throw e;
     }
 
     db.run(

@@ -235,27 +235,31 @@ export class ImageService {
     const now = nowMs();
     const primary = chain[0];
     const modelLabel = primary.model ?? primary.workflow ?? primary.checkpoint ?? null;
-    db.run(
-      `INSERT INTO images (id, book_id, branch_id, kind, chapter_id, anchor_json, provider, model, prompt, negative_prompt, params_json, status, created_at)
-       VALUES (?, ?, ?, 'scene_insert', ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`,
-      [imageId, bookId, branchId, chapterId, input.anchor ? JSON.stringify({ blockId: input.anchor.blockId, after: input.anchor.after !== false }) : null, primary.provider, modelLabel, prompt, input.negativePrompt ?? '', JSON.stringify({ aspectRatio: aspect, resolution: input.resolution ?? null, referenceImageIds: input.referenceImageIds ?? [], providerChain: chain }), now],
-    );
     const lane: JobLane = primary.provider === 'comfyui' ? 'image_comfyui' : 'image_remote';
-    const { jobId, runId } = this.ctx.jobs.startJob({
-      kind: 'image_scene',
-      lane,
-      payload: { imageId, bookId, branchId, chapterId, prompt, negativePrompt: input.negativePrompt ?? '', aspectRatio: aspect, resolution: input.resolution ?? null, referenceImageIds: input.referenceImageIds ?? [], chain },
-      task: 'image_scene',
-      provider: primary.provider,
-      model: modelLabel,
-      promptTemplate: 'image_scene',
-      promptVersion: 'v1',
-      params: { aspectRatio: aspect, resolution: input.resolution ?? null },
-      bookId,
-      branchId,
-      chapterId,
+    // Create the image row and its job atomically: a failure while enqueuing must not strand a queued image.
+    const { jobId, runId } = db.tx(() => {
+      db.run(
+        `INSERT INTO images (id, book_id, branch_id, kind, chapter_id, anchor_json, provider, model, prompt, negative_prompt, params_json, status, created_at)
+         VALUES (?, ?, ?, 'scene_insert', ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`,
+        [imageId, bookId, branchId, chapterId, input.anchor ? JSON.stringify({ blockId: input.anchor.blockId, after: input.anchor.after !== false }) : null, primary.provider, modelLabel, prompt, input.negativePrompt ?? '', JSON.stringify({ aspectRatio: aspect, resolution: input.resolution ?? null, referenceImageIds: input.referenceImageIds ?? [], providerChain: chain }), now],
+      );
+      const started = this.ctx.jobs.startJob({
+        kind: 'image_scene',
+        lane,
+        payload: { imageId, bookId, branchId, chapterId, prompt, negativePrompt: input.negativePrompt ?? '', aspectRatio: aspect, resolution: input.resolution ?? null, referenceImageIds: input.referenceImageIds ?? [], chain },
+        task: 'image_scene',
+        provider: primary.provider,
+        model: modelLabel,
+        promptTemplate: 'image_scene',
+        promptVersion: 'v1',
+        params: { aspectRatio: aspect, resolution: input.resolution ?? null },
+        bookId,
+        branchId,
+        chapterId,
+      });
+      db.run('UPDATE images SET job_id = ? WHERE id = ?', [started.jobId, imageId]);
+      return started;
     });
-    db.run('UPDATE images SET job_id = ? WHERE id = ?', [jobId, imageId]);
     return { jobId, runId, imageId };
   }
 
@@ -292,10 +296,9 @@ export class ImageService {
       const bytes = out.result.bytes;
       const info = readImageHeader(bytes);
       const stored = this.storeImageBytes(imageId, bookId, bytes, out.result.mime || info.mime);
-      const finalMime = out.result.mime === 'application/octet-stream' ? stored.mime : stored.mime;
       db.run(
         `UPDATE images SET provider = ?, model = ?, file_path = ?, mime = ?, width = ?, height = ?, status = 'completed', usage_json = ?, completed_at = ?, error_json = NULL WHERE id = ?`,
-        [out.entry.provider, out.entry.model ?? out.entry.workflow ?? out.entry.checkpoint ?? null, stored.filePath, finalMime, out.result.width ?? stored.width ?? dimensions.width, out.result.height ?? stored.height ?? dimensions.height, JSON.stringify(out.result.usage ?? {}), nowMs(), imageId],
+        [out.entry.provider, out.entry.model ?? out.entry.workflow ?? out.entry.checkpoint ?? null, stored.filePath, stored.mime, out.result.width ?? stored.width ?? dimensions.width, out.result.height ?? stored.height ?? dimensions.height, JSON.stringify(out.result.usage ?? {}), nowMs(), imageId],
       );
       jc.progress({ stage: 'completed', label: 'Image ready', fraction: 1 });
       return { result: { imageId, status: 'completed', width: out.result.width ?? stored.width, height: out.result.height ?? stored.height }, outputJson: { imageId, provider: out.entry.provider } };
@@ -332,18 +335,18 @@ export class ImageService {
       excerpt = truncateText(plain.trim(), 1200);
     }
     const cutoff = Math.max(0, chapter.order_index - 1);
-    const entities = this.ctx.services.world.canonEntitiesAt(branchId, Math.max(cutoff, 0));
-    const currentEntities = entities.length ? entities : this.ctx.services.world.canonEntitiesAt(branchId, Number.MAX_SAFE_INTEGER);
-    const present = currentEntities.filter((e: any) => {
+    // Canon as of the chapter's cutoff only (n - 1); never fall back to the current/future view.
+    const cutoffEntities = this.ctx.services.world.canonEntitiesAt(branchId, cutoff);
+    const present = cutoffEntities.filter((e: any) => {
       const names = [e.name, ...(e.aliases ?? [])].filter((n: string) => n && n.length >= 3);
       return names.some((n: string) => excerpt.toLowerCase().includes(n.toLowerCase()));
     });
-    const characters = (present.length ? present : currentEntities.filter((e: any) => e.type === 'character').slice(0, 3)).map((e: any) => ({
+    const characters = (present.length ? present : cutoffEntities.filter((e: any) => e.type === 'character').slice(0, 3)).map((e: any) => ({
       name: e.name,
       appearance: e.details?.appearance ?? '',
       summary: e.summary,
     }));
-    const locEnt = present.find((e: any) => e.type === 'location') ?? currentEntities.find((e: any) => e.type === 'location');
+    const locEnt = present.find((e: any) => e.type === 'location') ?? cutoffEntities.find((e: any) => e.type === 'location');
     const location = locEnt ? { name: locEnt.name, atmosphere: locEnt.details?.atmosphere ?? '', features: locEnt.details?.features ?? '', summary: locEnt.summary } : null;
     return { book, chapter, excerpt, characters, location, artStyle: book.art_style_text ?? '' };
   }

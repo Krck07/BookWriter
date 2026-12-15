@@ -171,7 +171,10 @@ export function decodedPngToRgb(png: DecodedPng): RgbImage {
     } else if (channels === 1) {
       out[i * 3] = out[i * 3 + 1] = out[i * 3 + 2] = data[j];
     } else {
-      out[i * 3] = out[i * 3 + 1] = out[i * 3 + 2] = data[j];
+      // Grayscale + alpha (2 channels): composite over white like the RGBA path.
+      const a = data[j + 1] / 255;
+      const v = Math.round(data[j] * a + 255 * (1 - a));
+      out[i * 3] = out[i * 3 + 1] = out[i * 3 + 2] = v;
     }
   }
   return { width, height, data: out };
@@ -193,13 +196,25 @@ export function readImageHeader(bytes: Uint8Array): ImageHeaderInfo {
     let pos = 2;
     let width: number | null = null;
     let height: number | null = null;
-    while (pos + 4 <= bytes.length) {
+    while (pos + 1 < bytes.length) {
       if (bytes[pos] !== 0xff) break;
+      // Skip 0xFF fill bytes preceding a marker (legal per the JPEG spec).
+      while (pos + 1 < bytes.length && bytes[pos + 1] === 0xff) pos++;
+      if (pos + 1 >= bytes.length) break;
       const marker = bytes[pos + 1];
+      // Standalone markers (no length field).
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        pos += 2;
+        continue;
+      }
+      if (marker === 0x00 || pos + 4 > bytes.length) break;
       const len = (bytes[pos + 2] << 8) | bytes[pos + 3];
+      if (len < 2) break;
       if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-        height = (bytes[pos + 5] << 8) | bytes[pos + 6];
-        width = (bytes[pos + 7] << 8) | bytes[pos + 8];
+        if (pos + 9 <= bytes.length) {
+          height = (bytes[pos + 5] << 8) | bytes[pos + 6];
+          width = (bytes[pos + 7] << 8) | bytes[pos + 8];
+        }
         break;
       }
       pos += 2 + len;

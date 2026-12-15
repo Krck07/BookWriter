@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, extname } from 'node:path';
 
 const root = join(import.meta.dir, '..');
@@ -75,5 +75,11 @@ console.log(`Embedded ${assets.length} asset(s).`);
 
 console.log('3/3 Compiling server to Windows executable…');
 mkdirSync(outDir, { recursive: true });
+// Remove any previous binary first so a failed compile can never leave a stale exe that looks current.
+try {
+  rmSync(join(outDir, 'BookWriter.exe'), { force: true });
+} catch {
+  /* ignore */
+}
 run(['bun', 'build', '--compile', join(root, 'apps', 'server', 'src', 'index.ts'), '--outfile', join(outDir, 'BookWriter.exe')], { env: { NODE_ENV: 'production' } });
 console.log(`Built ${join(outDir, 'BookWriter.exe')}`);

@@ -235,7 +235,7 @@ export class WorldService {
     const head = headPosition(db, branchId);
     const canon = !staging;
     const entities = staging ? this.stagingEntities(branchId) : this.canonEntitiesAt(branchId, Number.MAX_SAFE_INTEGER);
-    const relations = this.relationsAsOf(branchId, staging ? null : null, canon).filter((r) => {
+    const relations = this.relationsAsOf(branchId, null, canon).filter((r) => {
       const ids = new Set(entities.map((e) => e.id));
       return ids.has(r.fromEntityId) && ids.has(r.toEntityId);
     });

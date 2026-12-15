@@ -93,7 +93,9 @@ export function Write({ bookId, branchId, chapterId }: { bookId: string; branchI
   const lastRevIdRef = useRef<string | null>(null);
   const pendingRevIdRef = useRef<string | null>(null);
   const chapterIdRef = useRef<string | undefined>(chapterId);
-  chapterIdRef.current = chapterId;
+  const saveDocRef = useRef<(opts?: { chapterId?: string; doc?: Doc }) => Promise<void>>(async () => {});
+  const autosaveRef = useRef<() => void>(() => {});
+  const pendingFlushRef = useRef<{ chapterId: string; doc: Doc } | null>(null);
   const [statusLocal, setStatusLocal] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
   const [premiseDraft, setPremiseDraft] = useState('');
@@ -110,6 +112,20 @@ export function Write({ bookId, branchId, chapterId }: { bookId: string; branchI
   const [restoreTarget, setRestoreTarget] = useState<any | null>(null);
   const [confirmMarkFinal, setConfirmMarkFinal] = useState(false);
   const [error, setError] = useState<unknown>(null);
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Track the current chapter id in an effect rather than during render: effect cleanups run before
+  // the next render's effects, so the flush cleanup below still sees the OUTGOING chapter id.
+  useEffect(() => {
+    chapterIdRef.current = chapterId;
+  }, [chapterId]);
 
   // Reset local state when chapter changes
   useEffect(() => {
@@ -165,46 +181,68 @@ export function Write({ bookId, branchId, chapterId }: { bookId: string; branchI
     }
   }, [chapter?.id, chapter?.activeRevisionId, chapter?.updatedAt, initialized]);
 
-  const saveDoc = useCallback(async () => {
-    const cid = chapterIdRef.current;
+  const saveDoc = useCallback(async (opts?: { chapterId?: string; doc?: Doc }): Promise<void> => {
+    const cid = opts?.chapterId ?? chapterIdRef.current;
     if (!cid) return;
-    if (savingRef.current || !dirtyRef.current) return;
-    const current = docRef.current;
+    const explicit = Boolean(opts?.chapterId);
+    if (savingRef.current) {
+      // A save is already in flight: remember an outgoing-chapter flush so it is not dropped.
+      if (explicit) pendingFlushRef.current = { chapterId: cid, doc: opts?.doc ?? docRef.current };
+      return;
+    }
+    const current = opts?.doc ?? docRef.current;
+    if (!explicit && !dirtyRef.current) return;
     if (!current.length) return;
     const derived = deriveDocFields(current);
-    if (savedHashRef.current === derived.contentHash) {
+    if (!explicit && savedHashRef.current === derived.contentHash) {
       dirtyRef.current = false;
       setSaveState('saved');
       return;
     }
     savingRef.current = true;
-    setSaveState('saving');
-    setSaveError(null);
+    if (!explicit) {
+      setSaveState('saving');
+      setSaveError(null);
+    }
     try {
       const res = await api('POST', `${base}/chapters/${cid}/revisions`, { docJson: current });
-      savedHashRef.current = derived.contentHash;
-      dirtyRef.current = false;
-      pendingRevIdRef.current = res.revision.id;
-      lastRevIdRef.current = res.revision.id;
-      setWordCountLocal(res.revision.wordCount);
-      setSaveState('saved');
-      if (res.chapter?.status) setStatusLocal(res.chapter.status);
       void qc.invalidateQueries({ queryKey: ['chapter', cid] });
       void qc.invalidateQueries({ queryKey: ['revisions', cid] });
       void qc.invalidateQueries({ queryKey: ['chapters', bookId, branchId] });
       void qc.invalidateQueries({ queryKey: ['memory', cid] });
       void qc.invalidateQueries({ queryKey: ['inbox'] });
-      void qc.invalidateQueries({ queryKey: ['chapters', bookId, branchId] });
+      if (chapterIdRef.current !== cid) return; // switched away or unmounted while in flight: don't clobber state
+      savedHashRef.current = derived.contentHash;
+      // Edits typed while this save was in flight are still unsaved.
+      const stillDirty = deriveDocFields(docRef.current).contentHash !== derived.contentHash;
+      dirtyRef.current = stillDirty;
+      pendingRevIdRef.current = res.revision.id;
+      lastRevIdRef.current = res.revision.id;
+      setWordCountLocal(res.revision.wordCount);
+      setSaveState(stillDirty ? 'dirty' : 'saved');
+      if (res.chapter?.status) setStatusLocal(res.chapter.status);
     } catch (e) {
-      setSaveState('error');
-      setSaveError(e);
+      if (chapterIdRef.current === cid) {
+        dirtyRef.current = true;
+        setSaveState('error');
+        setSaveError(e);
+      }
       toast(`Save failed: ${errorMessage(e)}`, 'error');
     } finally {
       savingRef.current = false;
+      const queued = pendingFlushRef.current;
+      if (queued) {
+        pendingFlushRef.current = null;
+        void saveDocRef.current({ chapterId: queued.chapterId, doc: queued.doc });
+      } else if (mountedRef.current && dirtyRef.current) {
+        autosaveRef.current();
+      }
     }
   }, [bookId, branchId, qc, toast]);
+  saveDocRef.current = saveDoc;
 
-  const autosave = useDebouncedCallback(() => { void saveDoc(); }, [saveDoc], 1500);
+  const autosave = useDebouncedCallback(() => { void saveDocRef.current(); }, [], 1500);
+  autosaveRef.current = () => autosave();
 
   const handleDocChange = useCallback(
     (next: Doc) => {
@@ -218,12 +256,15 @@ export function Write({ bookId, branchId, chapterId }: { bookId: string; branchI
     [autosave],
   );
 
-  // Flush pending edits on chapter switch / unmount
+  // Flush pending edits on chapter switch / unmount. Cleanup runs before the next render's effects,
+  // so chapterIdRef still points at the outgoing chapter here.
   useEffect(() => {
     return () => {
-      if (dirtyRef.current) void saveDoc();
+      if (!dirtyRef.current) return;
+      const outgoingId = chapterIdRef.current;
+      if (outgoingId) void saveDocRef.current({ chapterId: outgoingId, doc: docRef.current });
     };
-  }, [chapterId, saveDoc]);
+  }, [chapterId]);
 
   // ---------- Titles / premise / beats ----------
   const saveTitle = async () => {
@@ -721,7 +762,7 @@ export function Write({ bookId, branchId, chapterId }: { bookId: string; branchI
               <details style={{ marginTop: 8 }}>
                 <summary className="small muted" style={{ cursor: 'pointer' }}>Preview proposed text</summary>
                 <div className="panel-soft" style={{ marginTop: 6 }}>
-                  <MarkdownView markdown={p.kind === 'replace_selection' || p.kind === 'insert_blocks' ? docToMarkdown(p.proposal as Doc) : docToMarkdown(p.proposal as Doc)} />
+                  <MarkdownView markdown={docToMarkdown(p.proposal as Doc)} />
                 </div>
               </details>
             </div>

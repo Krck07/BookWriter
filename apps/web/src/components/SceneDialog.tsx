@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { buildDeterministicScenePrompt } from '@bookwriter/core';
-import { api, errorHint, errorMessage } from '../lib/api';
+import { api, ApiError, errorHint, errorMessage } from '../lib/api';
 import { useApp } from '../lib/context';
 import { useRunStream } from '../lib/run';
 import { ErrorBox, Field, Modal } from './common';
@@ -170,7 +170,15 @@ export function SceneDialog({
               <span>{briefRun.status === 'terminal' ? (briefRun.error ? 'Refinement failed' : 'Prompt refined') : briefRun.phaseLabel || 'Refining…'}</span>
               {briefRun.status !== 'terminal' && <button className="btn btn-xs btn-danger" onClick={() => void briefRun.cancel()}>Stop</button>}
             </div>
-            {briefRun.error && <div className="tiny" style={{ color: 'var(--danger)', marginTop: 4 }}>{briefRun.error.message}{errorHint(new Error()) ? '' : ''}</div>}
+            {briefRun.error && (
+              <div className="tiny" style={{ color: 'var(--danger)', marginTop: 4 }}>
+                {briefRun.error.message}
+                {(() => {
+                  const hint = errorHint(new ApiError(0, { error: briefRun.error }));
+                  return hint ? ` — ${hint}` : '';
+                })()}
+              </div>
+            )}
             {briefRun.status === 'terminal' && briefRun.error?.code === 'not_configured' && <div className="hint">Configure the "Image briefs" model profile in Settings to use AI refinement. The deterministic prompt above works without it.</div>}
           </div>
         )}

@@ -183,12 +183,18 @@ export function subscribeRun(
           const block = buffer.slice(0, idx);
           buffer = buffer.slice(idx + 2);
           if (!block.trim() || block.startsWith(':')) continue;
-          let dataLine = '';
+          const dataLines: string[] = [];
           let eventType = '';
-          for (const line of block.split('\n')) {
-            if (line.startsWith('data: ')) dataLine += line.slice(6);
-            else if (line.startsWith('event: ')) eventType = line.slice(7);
+          for (const rawLine of block.split('\n')) {
+            const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+            if (line.startsWith('data:')) {
+              // Per the SSE spec the single space after the colon is optional.
+              dataLines.push(line.startsWith('data: ') ? line.slice(6) : line.slice(5));
+            } else if (line.startsWith('event:')) {
+              eventType = line.startsWith('event: ') ? line.slice(7) : line.slice(6);
+            }
           }
+          const dataLine = dataLines.join('\n');
           if (!dataLine) continue;
           let env: RunEnvelope;
           try {
