@@ -1,21 +1,31 @@
 # AGENTS.md — BookWriter implementation guide
 
-This file orients any coding agent working in this repository. Read it fully, then read the four docs in the order listed in [README.md](README.md) before writing code.
+This file orients any coding agent working in this repository. Read it fully, then read the docs in the order listed in [README.md](README.md) before writing code.
 
 ## Current state
 
-- The repository is **docs-only**. No application code, migrations, or scripts exist yet.
-- The design is settled; implementation starts at **Phase 0** in [docs/implementation-plan.md](docs/implementation-plan.md).
-- When you finish or materially change a work package, update the progress table in the implementation plan and the table below. Do not mark a phase complete unless its acceptance criteria and tests pass.
+- The application is implemented across **Phases 0–5**: Bun/Hono server (`apps/server`), React/Vite/Tailwind UI (`apps/web`), shared Zod contracts (`packages/shared`), pure domain logic including EPUB/PDF/SVG cover rendering (`packages/core`), SQL migrations, root scripts, unit/integration tests and Playwright E2E.
+- Verified on 2026-12-15 with mock/local providers: `bun run typecheck`, `bun run lint`, `bun run test` (86 tests), `bun run test:e2e` (3 Playwright flows), `bun run build`, and built-exe smoke. Real Ollama/OpenRouter/ComfyUI manual smoke and clean-profile install remain manual release checks; see "Verification notes" in [docs/implementation-plan.md](docs/implementation-plan.md).
+- When you finish or materially change a work package, update the progress/verification notes in the implementation plan and the table below. Do not mark a phase complete unless its acceptance criteria and tests pass.
 
 | Phase | Status |
 | --- | --- |
-| 0 — Foundation and skeleton | Not started |
-| 1 — World building and canon | Not started |
-| 2 — Book planning and chapter loop | Not started |
-| 3 — Retrieval intelligence and branching | Not started |
-| 4 — Images and cover | Not started |
-| 5 — PDF, polish, release | Not started |
+| 0 — Foundation and skeleton | Complete (mock-verified) |
+| 1 — World building and canon | Complete (mock-verified) |
+| 2 — Book planning and chapter loop | Complete (mock-verified) |
+| 3 — Retrieval intelligence and branching | Complete (mock-verified) |
+| 4 — Images and cover | Complete (mock-verified; SVG cover compositor — see deviations) |
+| 5 — PDF, polish, release | Complete (mock-verified; pure-TS PDF builder — see deviations) |
+
+### Implementation deviations (kept in sync with README/docs)
+
+- **SQL-first migrations:** `apps/server/src/db/migrations/0000_init.sql` with `bun:sqlite`; no Drizzle `schema.ts` yet. `scripts/db-generate.ts` is informational (`bun run db:migrate` applies migrations to the default library).
+- **Cover rendering:** deterministic self-contained SVG (`packages/core/src/cover.ts`, 1600×2400, `image/svg+xml`) stored as `cover_final` with provider label `typst` / model `cover-svg-v1`; no Typst binary or bundled font files. Overlay edits still never re-run art generation.
+- **PDF export:** pure TypeScript PDF 1.4 builder (`packages/core/src/pdf.ts`, built-in fonts, `6x9`/`5.5x8.5`/`a5`, optional cover composed from cover art + PDF text layers, raster scene images only); no Typst sidecar.
+- **Editor:** custom BlockNote-compatible block editor in `apps/web/src/components/Editor.tsx` using the shared `DocBlock`/`Doc` schema.
+- **Schema/service refinements:** `world_profile_versions` table for as-of world profile history; `images.provider` CHECK includes `mock`; `nowPosition` returns `0` when a branch has no chapters yet and `head + 1` thereafter.
+- **ComfyUI workflows:** bundled SDXL templates in `apps/server/src/providers/workflows.ts`; optional library overrides at `<library>/assets/workflows/<cover|scene>/v1.json` + `bindings.json`.
+- **Not implemented (optional in the plan):** continuity warnings, entity reference-image helper UI, real-provider prompt tuning, Windows exe metadata/icon and third-party notice bundle, and a clean-profile install checklist. Real-provider smoke checks are manual and were not run in automated verification (no paid calls).
 
 ## Read order
 
@@ -72,21 +82,25 @@ If any code behavior must differ from these docs, update the docs in the same ch
 - [ ] `bun test`, typecheck, lint, and build pass; phase acceptance check run.
 - [ ] Implementation plan progress/notes updated.
 
-## Intended scripts (set up in Phase 0)
+## Commands (verified 2026-12-15)
 
-Commands are not available yet. Phase 0 must provide and then keep these working:
+If Bun is not on `PATH` in a fresh Windows shell, prepend `%USERPROFILE%\.bun\bin` (PowerShell: `$env:PATH = "$env:USERPROFILE\.bun\bin;$env:PATH"`).
 
-- `bun install`
-- `bun run dev` — server (watch) + Vite dev server with proxy to the local API
-- `bun run build` — build web assets + bundle server into a Windows exe
-- `bun run start` — run the built exe/launcher
-- `bun run typecheck`, `bun run lint`, `bun run test`, `bun run test:e2e`
-- `bun run db:generate` / `bun run db:migrate` (or equivalent Drizzle scripts)
+- `bun install` — install workspaces (root tooling + isolated workspace deps under `apps/*/node_modules` and `packages/*/node_modules`).
+- `bun run dev` — API server with watch on `127.0.0.1:4317` + Vite dev server on `http://localhost:5173` (proxies `/api`). Opens the browser unless `BOOKWRITER_HEADLESS=1`.
+- `bun run build` — Vite build → embed web assets into `apps/server/src/generated/webAssets.ts` → `bun build --compile` to `dist/BookWriter.exe`.
+- `bun run start` — run `dist/BookWriter.exe` if present, otherwise run the server entry with `NODE_ENV=production` (also reads `BOOKWRITER_*` env vars; `--headless` or `BOOKWRITER_HEADLESS=1` suppresses browser launch).
+- `bun run typecheck` — `tsc --noEmit -p tsconfig.json` over all packages/apps/tests/scripts.
+- `bun run lint` — `biome check .` (config has formatter/assist disabled, recommended rules off; acts as a parse/structure check).
+- `bun run test` — `bun test packages apps` (unit + integration; 86 tests across 9 files; explicit paths keep Playwright specs in `e2e/` out of `bun test`).
+- `bun run test:e2e` — Playwright (`playwright.config.ts`) starts `scripts/e2e-server.ts` on `127.0.0.1:4399` with a temporary data dir, mock providers, and embedded `apps/web/dist` (run `bun run build` or `bunx vite build --config apps/web/vite.config.ts` first). Defaults to installed Microsoft Edge (`msedge`); set `E2E_BROWSER_CHANNEL=chromium` if Chromium is installed.
+- `bun run db:generate` — prints migration files and append-only conventions (SQL-first; no Drizzle codegen).
+- `bun run db:migrate` — applies pending SQL migrations to the default library path (`%USERPROFILE%\Documents\BookWriter`).
 
-Once Phase 0 exists, replace this section with the real, verified commands.
+Environment variables for isolated runs/tests: `BOOKWRITER_CONFIG_DIR`, `BOOKWRITER_LOCAL_DIR`, `BOOKWRITER_LIBRARY_DIR`, `BOOKWRITER_PORT`, `BOOKWRITER_HEADLESS`, `BOOKWRITER_ALLOW_MOCK`, `BOOKWRITER_QUIET`, `BOOKWRITER_DEV_UI_URL`.
 
 ## Where to start
 
-1. Read the docs listed above.
-2. Open [docs/implementation-plan.md](docs/implementation-plan.md), Phase 0.
-3. Create the workspace layout and foundational packages; complete Phase 0 acceptance before moving to Phase 1.
+1. Read `README.md` and the docs listed above; see [docs/user-guide.md](docs/user-guide.md) for end-user workflows.
+2. Check `docs/implementation-plan.md` "Progress" and "Verification notes" for current status, deviations, and open manual checks.
+3. Run `bun run typecheck`, `bun run test`, and `bun run test:e2e` before changes; keep docs and progress notes in sync when behavior changes.

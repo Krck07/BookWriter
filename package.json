@@ -1,0 +1,31 @@
+{
+  "name": "bookwriter",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "build": "bun run scripts/build.ts",
+    "start": "bun run scripts/start.ts",
+    "typecheck": "bun run scripts/typecheck.ts",
+    "lint": "bun run scripts/lint.ts",
+    "test": "bun test packages apps",
+    "test:e2e": "playwright test",
+    "db:generate": "bun run scripts/db-generate.ts",
+    "db:migrate": "bun run apps/server/src/db/migrate-cli.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.0.0",
+    "@playwright/test": "^1.50.0",
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/bun": "^1.2.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "drizzle-kit": "^0.30.0",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0"
+  }
+}

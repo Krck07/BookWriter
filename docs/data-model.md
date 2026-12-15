@@ -1,6 +1,6 @@
 # Data model (SQLite)
 
-Authoritative logical schema for `library.db`. Physical Drizzle schema/migrations must match this document. If implementation requires a deviation, update this file first.
+Authoritative logical schema for `library.db`. Physical SQL migrations must match this document. (Implementation deviation: the v1 schema is SQL-first in `apps/server/src/db/migrations/0000_init.sql` using `bun:sqlite` directly; no Drizzle schema file is maintained. If implementation requires a deviation, update this file first.)
 
 ## 1. Conventions
 
@@ -10,7 +10,7 @@ Authoritative logical schema for `library.db`. Physical Drizzle schema/migration
 - **Booleans:** `INTEGER NOT NULL DEFAULT 0` with `CHECK (col IN (0,1))` where useful.
 - **JSON:** `TEXT` columns named `*_json`, always validated by a Zod schema from `packages/shared` at write boundaries. Defaults are `'{}'` or `'[]'`.
 - **Enums:** enforced with `CHECK (col IN (...))` matching shared Zod enums.
-- **Migrations:** Drizzle-generated SQL in `apps/server/src/db/migrations`, applied by a startup runner that records `schema_migrations`. Backup before migrating. Migrations are append-only.
+- **Migrations:** append-only hand-authored SQL in `apps/server/src/db/migrations` (`0000_init.sql` is the v1 schema, imported as text and inlined into the compiled server), applied by a startup runner that records `schema_migrations` and creates a pre-migration backup when upgrading an existing DB. Never edit a shipped migration; add the next numbered file and register it in `MIGRATIONS` in `apps/server/src/db/index.ts`.
 - **Helper columns:** branch-scoped tables have `branch_id` referencing `branches(id)`; book-level tables have `book_id`. Every query for story/canon data includes `branch_id` (and cutoffs where applicable). Services verify `branch.book_id === requestedBookId`.
 - **No secrets in DB.** Provider keys live only in the DPAPI-encrypted secret store. Provider base URLs live in the app config file.
 
@@ -20,7 +20,7 @@ Authoritative logical schema for `library.db`. Physical Drizzle schema/migration
 - **Chapter order index** starts at 1 per branch and is contiguous: `1..N`. Canon **effective positions** reuse these integers:
   - `0` = base world (world seed commit / manual base entries)
   - `n` = a change that takes effect at chapter with `order_index = n` (accepted chapter memory changes)
-  - `head + 1` (where `head = MAX(order_index)` on the branch, or `1` if none) = manual World-tab edits / accepted world-canon AI patches made at the current head ("now"). They are visible in the current World view and to future chapters, not retroactively to earlier chapter cutoffs.
+  - `head + 1` (where `head = MAX(order_index)` on the branch) = manual World-tab edits / accepted world-canon AI patches made at the current head ("now"). They are visible in the current World view and to future chapters, not retroactively to earlier chapter cutoffs. When a branch has **no chapters yet** (`head = 0`), "now" edits use `effective_pos = 0` so that chapter 1 (cutoff 0) sees pre-writing canon edits.
 - **Effective version at cutoff `k`:** consider rows with `effective_pos <= k`; pick the row with the largest `(effective_pos, version_no)` (for versioned records). For an entity, if the selected version's `status != 'canon'`, the entity does not exist at that cutoff.
 - **Context cutoff for chapter `n`:** `n − 1`. Used for chapter premise ideas of chapter `n` (parent order `n−1`, or 0 for chapter 1), beats, draft, summary/extraction, entity linking, and chapter chat edits. The chapter's own prose/plan is included separately as task input.
 - **Current World view** = no cutoff (latest version where `status='canon'`). Proposed staging rows are never returned by canon queries.
@@ -112,6 +112,18 @@ A missing row = task not configured; UI blocks run and directs to Settings. `moc
 - `IDX (book_id)`
 
 World-profile AI updates produce `changes` with before/after JSON (`{summary,genre,tone}`) and are applied transactionally; `seed_text`/`seed_guidance_json` are not modified by AI.
+
+**`world_profile_versions`** — immutable canon profile history for as-of resolution (implementation addition so branch forks and chapter cutoffs see the profile as it stood, like other canon records)
+- `id TEXT PK`
+- `branch_id TEXT NOT NULL FK branches(id) ON DELETE CASCADE`
+- `version_no INTEGER NOT NULL CHECK (version_no >= 1)`
+- `effective_pos INTEGER NOT NULL CHECK (effective_pos >= 0)`
+- `summary TEXT NOT NULL DEFAULT ''`, `genre TEXT NULL`, `tone TEXT NULL`
+- `source_kind TEXT NOT NULL CHECK (source_kind IN ('ai_world_seed','ai_world_assist','manual_staging_edit','world_commit','manual_world_edit','ai_chapter_change','fork_baseline'))`
+- `change_id TEXT NULL FK changes(id) ON DELETE SET NULL`, `origin_run_id TEXT NULL`
+- `created_at INTEGER NOT NULL`
+- `UQ (branch_id, version_no)`; `IDX (branch_id, effective_pos DESC, version_no DESC)`
+- `world_profiles` remains the single current/staging row per branch; commit and accepted profile updates append a `world_profile_versions` row at the corresponding effective position (`0` at commit / head=0 now edits, `target_pos` or current head+1 for later edits), and fork copies rows with `effective_pos <= k`.
 
 ### 3.3 Canon: versioned records
 
@@ -509,8 +521,8 @@ Status transitions: per-change decisions update to `partially_accepted` while mi
 - `kind TEXT NOT NULL CHECK (kind IN ('cover_art','cover_final','scene_insert','entity_reference','upload'))`
 - `chapter_id TEXT NULL`, `entity_id TEXT NULL`
 - `anchor_json TEXT NULL` (`{blockId, offset?}` for scene inserts; e.g. `{blockId:"…", after:true}`)
-- `provider TEXT NOT NULL CHECK (provider IN ('openrouter','comfyui','typst','upload'))`
-- `model TEXT NULL` (provider model slug, or ComfyUI workflow/checkpoint identifier, or Typst template version)
+- `provider TEXT NOT NULL CHECK (provider IN ('openrouter','comfyui','typst','upload','mock'))` (`mock` is dev/test-only; `typst` is retained as the provider label for in-process rendered `cover_final` SVGs)
+- `model TEXT NULL` (provider model slug, ComfyUI workflow/checkpoint identifier, `cover-svg-v1` for in-process SVG covers, or mock fixture id)
 - `prompt TEXT NULL`, `negative_prompt TEXT NULL`
 - `params_json TEXT NOT NULL DEFAULT '{}'` (aspect ratio, resolution, seed, reference image IDs, workflow params, etc.)
 - `file_path TEXT NULL` (relative to `<library>/assets`, e.g. `images/<bookId>/<imageId>.png`; server resolves and path-checks, never accepts client paths)
@@ -532,7 +544,7 @@ Status transitions: per-change decisions update to `partially_accepted` while mi
 - `created_at INTEGER NOT NULL`, `updated_at INTEGER NOT NULL`
 - `UQ partial (book_id) WHERE is_active = 1` (one active composition/cover per book)
 - `IDX (book_id, created_at)`
-- Changing composition re-renders `cover_final` via Typst job and updates `rendered_image_id` (new image row each render or replace file; keep latest only, old art preserved). Auto-cover creates a composition once art completes; user edits update composition + rerender.
+- Changing composition re-renders `cover_final` through the in-process SVG compositor (`renderCoverSvg`; deviation from the planned Typst job/output PNG) and updates `rendered_image_id`: each render inserts a new `images` row with `kind='cover_final'`, `provider='typst'`, `model='cover-svg-v1'`, `mime='image/svg+xml'`, `width=1600`, `height=2400`; old art and old rendered covers are retained for history/activation. Auto-cover creates a composition once art completes; user edits update composition + rerender without re-running art generation.
 
 ## 4. JSON shapes (shared Zod schemas)
 
@@ -632,7 +644,7 @@ Token counts are estimates (tokenizer-aware if available, else ~chars/4) and rec
   "scrim": {"enabled": true, "position": "top", "opacity": 0.35, "color": "#000000"}
 }
 ```
-Sizes/positions are fractions of canvas width/height; font keys map to bundled font files + weights in template assets. Typst template validates/clamps values.
+Sizes/positions are fractions of canvas width/height; font keys map to CSS font-family/weight pairs with serif/sans fallbacks (no bundled font files in this implementation). Values are validated/clamped by `CoverLayoutSchema` in `packages/shared`; `renderCoverSvg` lays out the SVG deterministically, and the PDF builder replays the same layout as PDF text layers over the cover art image.
 
 ## 5. Key queries / invariants checklist
 

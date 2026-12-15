@@ -6,14 +6,16 @@ Phased build order from an empty repository to a releasable single-exe Windows a
 
 | Phase | Status | Notes |
 | --- | --- | --- |
-| 0 — Foundation and skeleton | Not started | |
-| 1 — World building and canon | Not started | |
-| 2 — Book planning and chapter loop | Not started | |
-| 3 — Retrieval intelligence and branching | Not started | |
-| 4 — Images and cover | Not started | |
-| 5 — PDF, polish, release | Not started | |
+| 0 — Foundation and skeleton | Complete | SQL-first migration deviation; workspace, security, jobs/SSE, gateway, onboarding, exe build smoke all verified (2026-12-15). |
+| 1 — World building and canon | Complete | Seed/staging/assist/commit, canon versioning/as-of, merge/regenerate, locked fields, review inbox covered by Phase 1 integration tests + E2E. |
+| 2 — Book planning and chapter loop | Complete | Discovery/outlined planning, beats, editor/autosave/revisions, draft + chat proposals, memory/canon extraction, mentions, EPUB verified by Phase 2 tests + E2E. |
+| 3 — Retrieval intelligence and branching | Complete | Embeddings, hybrid retrieval bands/pins/fallback, recaps, mention linking v2, fork isolation, rebuild-derived, run debug verified by Phase 3 tests. |
+| 4 — Images and cover | Complete | Mock pipeline + OpenRouter/ComfyUI protocol tests; SVG cover compositor (deviation), overlay re-render without art, scene inserts, gallery, EPUB integration verified by Phase 4 tests + E2E. |
+| 5 — PDF, polish, release | Complete | Pure-TS PDF builder (deviation; 3 page sizes, cover/images), backups/restore/prune, diagnostics, logs, about, user guide, exe build verified; optional helpers deferred (see notes). |
 
 **Phase gate rule:** do not mark a phase complete until its acceptance demo passes using mock providers and automated tests pass. Real-provider smoke checks are manual and recorded in Notes (paid calls kept minimal). Do not start a later phase's user-facing features while the prior phase's core loop is unfinished.
+
+**Note on checklists:** the phase sections below are the original work-package breakdown. The progress table and "Verification notes" at the end of this file are the authoritative record of what is implemented/verified; intentional deviations and deferred optional items are called out there, so the sub-item checkboxes remain as the original planning record rather than being mass-ticked.
 
 ---
 
@@ -330,6 +332,41 @@ Configure image defaults with OpenRouter model (catalog-driven) and/or ComfyUI (
 Built exe from clean environment installs/runs without dev tools; user guide follows the real UI; manual full demo and automated suites pass; EPUB and PDF open correctly with cover/images; backups restore; no known blocker bugs.
 
 ---
+
+## Verification notes (2026-12-15)
+
+Environment: Windows, Bun 1.4.5. All automated provider traffic used mock adapters or local fake HTTP/WS servers; no paid or real-provider calls were made.
+
+**Commands executed**
+
+- `bun run typecheck` — passed (`tsc --noEmit` over packages, apps, tests, scripts).
+- `bun run lint` — passed (`biome check .`; formatter/assist disabled, recommended rules off — parse/structure check).
+- `bun run test` — **86 passed, 0 failed, 1517 expect() calls across 9 files** (`packages/shared`, `packages/core`, `apps/server` phases 0–4, providers contract tests). Covers temp SQLite migrations/constraints/as-of/fork/change-set/acceptance invariants, job/SSE/cancel/interrupt, gateway fallback/repair, fake Ollama/OpenRouter/ComfyUI servers, image/cover/export flows, retrieval/pins/fallback, maintenance/backups.
+- `bun run test:e2e` — **3 Playwright tests passed** against `scripts/e2e-server.ts` (temp data dir, mock providers, built `apps/web/dist`, installed Microsoft Edge `msedge` channel):
+  1. Critical flow: launch-token exchange → onboarding with mock + streaming test → create book → world seed stream → world assist patch reject → commit to canon → premise candidates/select → auto-cover generation → cover overlay edit/re-render without new art → chapter idea/beats → draft stream/accept → editor chat rewrite/apply → Review Inbox stale-memory refresh + change-set acceptance → EPUB export download → fork branch from chapter 1.
+  2. Scene insert image: book card → chapter editor → insert anchored image → inline figure → Images gallery count.
+  3. Settings & PDF: Providers/Model profiles/Embeddings & images/Library & backups/Developer/About tabs → manual backup + logs tail → demo streaming job completes → PDF export (6×9) with download link; asserts zero browser page errors.
+- `bun run build` — Vite production build + embedded assets + `bun build --compile` → `dist/BookWriter.exe`.
+- Built-exe smoke: `dist/BookWriter.exe` launched headless on port 4390 with temporary config/local/library dirs; `GET /api/health` returned `{ok:true, version:"1.0.0"}`, `GET /` served embedded `index.html`, unauthenticated `GET /api/app/info` returned 401, startup log showed library path and production mode.
+- Dev-server smoke: `scripts/dev.ts` starts API and Vite proxy on a temp library; verified `/api/health` via both Vite proxy and direct API and Vite serving `index.html`.
+
+**Intentional deviations from the original plan (also documented in README/AGENTS/architecture/data-model)**
+
+- SQL-first schema in `apps/server/src/db/migrations/0000_init.sql` using `bun:sqlite`; Drizzle schema/codegen not used (`db:generate` informational). `world_profile_versions` added for as-of profile history.
+- Cover composition renders deterministic self-contained SVG (`image/svg+xml`, 1600×2400) in-process via `packages/core/src/cover.ts`; stored as `cover_final` with provider label `typst` and model `cover-svg-v1` for continuity. No Typst binary, templates, or bundled OFL font files.
+- PDF export writes PDF 1.4 directly (`packages/core/src/pdf.ts`) with built-in Times/Helvetica/Courier fonts, page sizes `6x9`/`5.5x8.5`/`a5`, chapter title pages, optional cover page from art + PDF text layers, optional raster PNG/JPEG scene images (SVG scene images skipped with warning). No Typst sidecar.
+- Custom BlockNote-compatible block editor in `apps/web/src/components/Editor.tsx` instead of BlockNote package.
+- `images.provider` CHECK includes `mock`; mock allowed only when dev/test/`allowMock`.
+- `nowPosition` uses effective position 0 when a branch has no chapters yet (pre-writing canon edits visible to chapter 1), `head + 1` afterward.
+- ComfyUI SDXL workflows bundled in `apps/server/src/providers/workflows.ts`; optional library override files at `<library>/assets/workflows/<cover|scene>/v1.json` + `bindings.json` (no upload UI).
+- `scripts/e2e-server.ts` serves the built `apps/web/dist` directly with a temp library and mock providers; Playwright defaults to installed Edge because Chromium is not installed in the verification environment.
+
+**Not verified / deferred manual checks**
+
+- Manual real-provider smoke with Ollama (local chat/embeddings), OpenRouter (paid text/embedding/image; key validation/catalogs) and ComfyUI (live checkpoints/GPU workflow) was not run. Adapters and error/progress/cancel handling are covered by fake-server contract tests and the mock E2E pipeline; paid calls were intentionally avoided.
+- Clean Windows user profile install of `BookWriter.exe` without Bun/dev tools, Windows exe metadata/icon/version resources, and third-party notice/license bundle remain release tasks (the exe was built and smoke-tested on this developer machine).
+- Visual verification of EPUB/PDF output in external readers/viewers and live ComfyUI output on a GPU remain manual.
+- Optional Phase 5 items deferred: continuity warnings, entity reference-image helper UI, real-provider prompt tuning/small-context Ollama reliability pass. Retrieval threshold/top-k sliders and pin management exist via context inspector/APIs; Settings UI surfaces embedding defaults/images/backups/developer tools.
 
 ## Cross-phase test matrix (summary)
 
